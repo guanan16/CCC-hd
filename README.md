@@ -1,5 +1,9 @@
 ![Fate/EXTRA CCC — HD Edition](docs/images/ccc-hd.png)
 
+<p align="center">
+  <a href="https://github.com/guanan16/CCC-hd/releases/download/web-v60/PPSSPP-Web-HD-CCC-v60.zip"><img src="docs/images/download-v60.svg" width="328" alt="下載懶人包 v60（79.28 MB）"></a>
+</p>
+
 <p align="center"><strong>高清材質　·　繁體中文　·　即時畫質調整</strong></p>
 <p align="center">
   <a href="docs/BUILD.md">建置與啟動</a>　·　
