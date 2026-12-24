@@ -1,12 +1,12 @@
 ![Fate/EXTRA CCC — HD Edition](docs/images/ccc-hd.png)
 
 <p align="center">
-  <a href="https://github.com/guanan16/CCC-hd/releases/download/web-v60/PPSSPP-Web-HD-CCC-v60.zip"><img src="docs/images/download-v60.svg" width="328" alt="下載懶人包 v60（79.28 MB）"></a>
+  <a href="https://github.com/guanan16/CCC-hd/releases/tag/web-v60"><img src="docs/images/download-v60.svg" width="328" alt="下載懶人包 v60（79.28 MB）"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/guanan16/CCC-hd/releases/download/web-v60/textures-v15-zh-TW.zip"><img src="docs/images/textures-v15-zh-TW.svg" width="328" alt="下載繁中材質 v15（1.525 GB）"></a>
-  <a href="https://github.com/guanan16/CCC-hd/releases/download/web-v60/textures-v15-zh-CN.zip"><img src="docs/images/textures-v15-zh-CN.svg" width="328" alt="下载简中材质 v15（1.516 GB）"></a>
+  <a href="https://github.com/guanan16/CCC-hd/releases/tag/web-v60"><img src="docs/images/textures-v15-zh-TW.svg" width="328" alt="下載繁中材質 v15（1.525 GB）"></a>
+  <a href="https://github.com/guanan16/CCC-hd/releases/tag/web-v60"><img src="docs/images/textures-v15-zh-CN.svg" width="328" alt="下载简中材质 v15（1.516 GB）"></a>
 </p>
 
 <p align="center">高清材質包二選一，請直接匯入 ZIP，不用解壓縮。<br>遊戲 ISO 請自行準備。</p>
