@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="328" height="46" viewBox="0 0 328 46">
+  <title>繁中材質 v15（1.525 GB）</title>
+  <rect x=".5" y=".5" width="327" height="45" rx="6" fill="#281842" stroke="#d17aa9"/>
+  <path d="M27 13v13m-6-6 6 6 6-6m-14 7v5h16v-5" fill="none" stroke="#ffbadb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="49" y="29" fill="white" font-family="Microsoft JhengHei, sans-serif" font-weight="bold" font-size="16">繁中材質 v15</text>
+  <path d="M190 12v22" stroke="#815d88"/>
+  <text x="258" y="28" text-anchor="middle" fill="#ffd5ea" font-family="Arial, sans-serif" font-size="15">1.525 GB</text>
+</svg>
