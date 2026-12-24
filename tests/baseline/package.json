@@ -1,0 +1,8 @@
+{
+  "name": "ppsspp-web-hd-baseline",
+  "private": true,
+  "type": "module",
+  "description": "Real-browser baseline tests (Phase 1). Uses an installed Chrome/Edge; downloads no browser.",
+  "scripts": { "test": "node run.mjs" },
+  "dependencies": { "playwright-core": "1.66.1" }
+}

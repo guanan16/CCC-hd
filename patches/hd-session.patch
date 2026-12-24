@@ -1,0 +1,70 @@
+diff --git a/Common/MemArenaPosix.cpp b/Common/MemArenaPosix.cpp
+index 9300b47..bf13731 100644
+--- a/Common/MemArenaPosix.cpp
++++ b/Common/MemArenaPosix.cpp
+@@ -158,8 +158,14 @@ u8* MemArena::Find4GBBase() {
+ 		return hardcoded_ptr;
+ 	}
+ #elif defined(NO_MMAP)
+-    void* base = std::malloc(0x0C000000);
+-    return static_cast<u8*>(base);
++	// Nothing gives this space back, so one block serves every game started on the page.
++	constexpr size_t size = 0x0C000000;
++	static u8 *base = nullptr;
++	if (!base)
++		base = static_cast<u8 *>(std::calloc(size, 1));
++	else
++		std::memset(base, 0, size);
++	return base;
+ #else
+ 	size_t size = 0x10000000;
+ 	void* base = mmap(0, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED | MAP_NORESERVE, -1, 0);
+diff --git a/SDL/WasmPanel.cpp b/SDL/WasmPanel.cpp
+index 4aeac77..76409a9 100644
+--- a/SDL/WasmPanel.cpp
++++ b/SDL/WasmPanel.cpp
+@@ -162,6 +162,21 @@ void WasmPanelSetScreen(int screen) {
+ 	if (g_hold && !PSP_IsInited()) Hold(false);
+ }
+ 
++// Works on the running game's id, unlike the native buttons, which need its icon data loaded first.
++static void UseGameConfig(bool own) {
++	const std::string id = g_paramSFO.GetDiscID();
++	if (!PSP_IsInited() || id.empty() || own == g_Config.IsGameSpecific()) return;
++	if (own) {
++		g_Config.CreateGameConfig(id);
++		g_Config.SaveGameConfig(id, g_paramSFO.GetValueString("TITLE"));
++		return;
++	}
++	g_Config.UnloadGameConfig();
++	g_Config.DeleteGameConfig(id);
++	Notify(UIMessage::GPU_CONFIG_CHANGED);
++	Notify(UIMessage::GPU_RENDER_RESIZED);
++}
++
+ static void Run(const std::string &name, int value) {
+ 	if (name == "pause") { g_holdId = value; Hold(value != 0); }
+ 	for (const PanelInt &item : panelInts) {
+@@ -176,6 +191,10 @@ static void Run(const std::string &name, int value) {
+ 		if (item.notify) Notify(UIMessage::GPU_CONFIG_CHANGED);
+ 		g_Config.Save("panel");
+ 	}
++	if (name == "gameConfig") UseGameConfig(value != 0);
++	// Both end the running game, so the page asks and stores the saves first.
++	if (name == "restart" && PSP_IsInited()) { Hold(false); System_PostUIMessage(UIMessage::REQUEST_GAME_RESET); }
++	if (name == "stop" && PSP_IsInited()) { Hold(false); System_PostUIMessage(UIMessage::REQUEST_GAME_STOP); }
+ 	if (name == "bind") g_bindTarget = value;
+ 	if (name == "clearKey") Bind(value, false, nullptr);
+ 	if (name == "clearPad") Bind(value, true, nullptr);
+@@ -209,6 +228,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE void PPSSPP_PanelCommand(const char *name, int v
+ 	System_RunOnMainThread([command = std::string(name), value] { Run(command, value); });
+ }
+ 
++// Starts a game from the native main screen, which is where "stop" leads.
++extern "C" EMSCRIPTEN_KEEPALIVE void PPSSPP_PanelBoot(const char *path) {
++	System_RunOnMainThread([game = std::string(path)] { if (!PSP_IsInited()) System_PostUIMessage(UIMessage::REQUEST_GAME_BOOT, game); });
++}
++
+ // What Escape would reach: 0 a native screen, 1 the game, 2 a game that is still booting.
+ extern "C" EMSCRIPTEN_KEEPALIVE int PPSSPP_PanelScreen() {
+ 	return g_screen;

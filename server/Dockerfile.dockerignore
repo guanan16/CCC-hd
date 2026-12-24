@@ -1,0 +1,16 @@
+**
+!server/serve.py
+!server/relay.py
+!server/relay_auth.py
+!server/relay_admin.py
+!wasm-page/
+!wasm-page/**
+wasm-page/.angular/
+wasm-page/dist/
+wasm-page/node_modules/
+!server/shared_sessions.py
+!server/demo_archive.py
+!server/accounts.py
+!server/account_admin.py
+
+!server/retroachievements.py

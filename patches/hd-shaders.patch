@@ -1,0 +1,194 @@
+diff --git a/Common/GPU/OpenGL/GLQueueRunner.cpp b/Common/GPU/OpenGL/GLQueueRunner.cpp
+index 718630e..1503cf1 100644
+--- a/Common/GPU/OpenGL/GLQueueRunner.cpp
++++ b/Common/GPU/OpenGL/GLQueueRunner.cpp
+@@ -119,6 +119,51 @@ static std::string GetInfoLog(GLuint name, Getiv getiv, GetLog getLog) {
+ 	return infoLog;
+ }
+ 
++// Compiling and linking is started separately from checking the result, since checking waits for it to finish.
++static void StartShaderCompile(const GLRInitStep &step) {
++	GLuint shader = glCreateShader(step.create_shader.stage);
++	step.create_shader.shader->shader = shader;
++	const char *code = step.create_shader.code;
++	glShaderSource(shader, 1, &code, nullptr);
++	glCompileShader(shader);
++}
++
++void GLQueueRunner::StartProgramLink(const GLRInitStep &step) {
++	GLRProgram *program = step.create_program.program;
++	program->program = glCreateProgram();
++	_assert_msg_(step.create_program.num_shaders > 0, "Can't create a program with zero shaders");
++	for (int j = 0; j < step.create_program.num_shaders; j++) {
++		_dbg_assert_msg_(step.create_program.shaders[j]->shader, "Can't create a program with a null shader");
++		glAttachShader(program->program, step.create_program.shaders[j]->shader);
++	}
++
++	for (const auto &iter : program->semantics_) {
++		glBindAttribLocation(program->program, iter.location, iter.attrib);
++	}
++
++#if !defined(USING_GLES2)
++	if (step.create_program.support_dual_source) {
++		_dbg_assert_msg_(caps_.dualSourceBlend, "ARB/EXT_blend_func_extended required for dual src blend");
++		// Dual source alpha
++		glBindFragDataLocationIndexed(program->program, 0, 0, "fragColor0");
++		glBindFragDataLocationIndexed(program->program, 0, 1, "fragColor1");
++	} else if (gl_extensions.VersionGEThan(3, 0, 0)) {
++		glBindFragDataLocation(program->program, 0, "fragColor0");
++	}
++#elif !PPSSPP_PLATFORM(IOS)
++	if (gl_extensions.GLES3 && step.create_program.support_dual_source) {
++		// For GLES2, we use gl_SecondaryFragColorEXT as fragColor1.
++		_dbg_assert_msg_(gl_extensions.EXT_blend_func_extended, "EXT_blend_func_extended required for dual src");
++		glBindFragDataLocationIndexedEXT(program->program, 0, 0, "fragColor0");
++		glBindFragDataLocationIndexedEXT(program->program, 0, 1, "fragColor1");
++	}
++#endif
++#ifdef __EMSCRIPTEN__
++	program->uniformValues.Clear();
++#endif
++	glLinkProgram(program->program);
++}
++
+ void GLQueueRunner::RunInitSteps(const FastVec<GLRInitStep> &steps, bool skipGLCalls) {
+ 	if (skipGLCalls) {
+ 		// Some bookkeeping still needs to be done.
+@@ -167,6 +212,18 @@ void GLQueueRunner::RunInitSteps(const FastVec<GLRInitStep> &steps, bool skipGLC
+ 	GLuint boundTexture = (GLuint)-1;
+ 	bool allocatedTextures = false;
+ 
++#ifdef __EMSCRIPTEN__
++	// Browsers compile and link on other threads until somebody asks for the result, so start all of them first.
++	// With one at a time, every new program stops the main thread for its full compile time.
++	for (const GLRInitStep &step : steps) {
++		if (step.stepType == GLRInitStepType::CREATE_SHADER) {
++			StartShaderCompile(step);
++		} else if (step.stepType == GLRInitStepType::CREATE_PROGRAM) {
++			StartProgramLink(step);
++		}
++	}
++#endif
++
+ 	for (size_t i = 0; i < steps.size(); i++) {
+ 		const GLRInitStep &step = steps[i];
+ 		switch (step.stepType) {
+@@ -202,41 +259,14 @@ void GLQueueRunner::RunInitSteps(const FastVec<GLRInitStep> &steps, bool skipGLC
+ 		{
+ 			CHECK_GL_ERROR_IF_DEBUG();
+ 			GLRProgram *program = step.create_program.program;
+-			program->program = glCreateProgram();
+-			_assert_msg_(step.create_program.num_shaders > 0, "Can't create a program with zero shaders");
+ 			bool anyFailed = false;
+ 			for (int j = 0; j < step.create_program.num_shaders; j++) {
+-				_dbg_assert_msg_(step.create_program.shaders[j]->shader, "Can't create a program with a null shader");
+ 				anyFailed = anyFailed || step.create_program.shaders[j]->failed;
+-				glAttachShader(program->program, step.create_program.shaders[j]->shader);
+ 			}
+-
+-			for (const auto &iter : program->semantics_) {
+-				glBindAttribLocation(program->program, iter.location, iter.attrib);
++			if (!program->program) {
++				StartProgramLink(step);
+ 			}
+ 
+-#if !defined(USING_GLES2)
+-			if (step.create_program.support_dual_source) {
+-				_dbg_assert_msg_(caps_.dualSourceBlend, "ARB/EXT_blend_func_extended required for dual src blend");
+-				// Dual source alpha
+-				glBindFragDataLocationIndexed(program->program, 0, 0, "fragColor0");
+-				glBindFragDataLocationIndexed(program->program, 0, 1, "fragColor1");
+-			} else if (gl_extensions.VersionGEThan(3, 0, 0)) {
+-				glBindFragDataLocation(program->program, 0, "fragColor0");
+-			}
+-#elif !PPSSPP_PLATFORM(IOS)
+-			if (gl_extensions.GLES3 && step.create_program.support_dual_source) {
+-				// For GLES2, we use gl_SecondaryFragColorEXT as fragColor1.
+-				_dbg_assert_msg_(gl_extensions.EXT_blend_func_extended, "EXT_blend_func_extended required for dual src");
+-				glBindFragDataLocationIndexedEXT(program->program, 0, 0, "fragColor0");
+-				glBindFragDataLocationIndexedEXT(program->program, 0, 1, "fragColor1");
+-			}
+-#endif
+-#ifdef __EMSCRIPTEN__
+-			program->uniformValues.Clear();
+-#endif
+-			glLinkProgram(program->program);
+-
+ 			GLint linkStatus = GL_FALSE;
+ 			glGetProgramiv(program->program, GL_LINK_STATUS, &linkStatus);
+ 			// A batch of synchronous links can outlast the worklet ring.
+@@ -307,11 +337,11 @@ void GLQueueRunner::RunInitSteps(const FastVec<GLRInitStep> &steps, bool skipGLC
+ 		case GLRInitStepType::CREATE_SHADER:
+ 		{
+ 			CHECK_GL_ERROR_IF_DEBUG();
+-			GLuint shader = glCreateShader(step.create_shader.stage);
+-			step.create_shader.shader->shader = shader;
++			if (!step.create_shader.shader->shader) {
++				StartShaderCompile(step);
++			}
++			GLuint shader = step.create_shader.shader->shader;
+ 			const char *code = step.create_shader.code;
+-			glShaderSource(shader, 1, &code, nullptr);
+-			glCompileShader(shader);
+ 			GLint success = 0;
+ 			glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
+ 			if (!success) {
+diff --git a/Common/GPU/OpenGL/GLQueueRunner.h b/Common/GPU/OpenGL/GLQueueRunner.h
+index bf557d1..860931f 100644
+--- a/Common/GPU/OpenGL/GLQueueRunner.h
++++ b/Common/GPU/OpenGL/GLQueueRunner.h
+@@ -417,6 +417,7 @@ class GLQueueRunner {
+ 
+ private:
+ 	void InitCreateFramebuffer(const GLRInitStep &step);
++	void StartProgramLink(const GLRInitStep &step);
+ 
+ 	void PerformBindFramebufferAsRenderTarget(const GLRStep &pass);
+ 	void PerformRenderPass(const GLRStep &pass, bool first, bool last, GLQueueProfileContext &profile);
+diff --git a/GPU/GLES/GPU_GLES.cpp b/GPU/GLES/GPU_GLES.cpp
+index c233d80..4534478 100644
+--- a/GPU/GLES/GPU_GLES.cpp
++++ b/GPU/GLES/GPU_GLES.cpp
+@@ -251,6 +251,18 @@ void GPU_GLES::BeginHostFrame(const DisplayLayoutConfig &config) {
+ 	if (shaderCachePath_.Valid() && !(gpuStats.numFlips & saveShaderCacheFrameInterval) && coreState == CORE_RUNNING_CPU) {
+ 		shaderManagerGL_->SaveCache(shaderCachePath_, &drawEngine_);
+ 	}
++#ifdef __EMSCRIPTEN__
++	// A browser tab is normally just closed, so there's no saving on exit. Save soon after new shaders have shown up instead,
++	// so that the next session can prepare them while loading.
++	const int NEW_SHADERS_SAVE_FLIPS = 300;
++	if (shaderCachePath_.Valid() && coreState == CORE_RUNNING_CPU && shaderManagerGL_->GetNumPrograms() != savedPrograms_) {
++		if (gpuStats.numFlips - savedProgramsFlip_ >= NEW_SHADERS_SAVE_FLIPS) {
++			shaderManagerGL_->SaveCache(shaderCachePath_, &drawEngine_);
++			savedPrograms_ = shaderManagerGL_->GetNumPrograms();
++			savedProgramsFlip_ = gpuStats.numFlips;
++		}
++	}
++#endif
+ 	shaderManagerGL_->DirtyLastShader();
+ 
+ 	// Not sure if this is really needed.
+diff --git a/GPU/GLES/GPU_GLES.h b/GPU/GLES/GPU_GLES.h
+index a1c6056..e522a0c 100644
+--- a/GPU/GLES/GPU_GLES.h
++++ b/GPU/GLES/GPU_GLES.h
+@@ -60,4 +60,6 @@ class GPU_GLES : public GPUCommonHW {
+ 	ShaderManagerGLES *shaderManagerGL_;
+ 
+ 	Path shaderCachePath_;
++	int savedPrograms_ = 0;
++	int savedProgramsFlip_ = 0;
+ };
+diff --git a/GPU/GLES/ShaderManagerGLES.cpp b/GPU/GLES/ShaderManagerGLES.cpp
+index 6f86786..edc05ea 100644
+--- a/GPU/GLES/ShaderManagerGLES.cpp
++++ b/GPU/GLES/ShaderManagerGLES.cpp
+@@ -1156,6 +1156,8 @@ void ShaderManagerGLES::SaveCache(const Path &filename, DrawEngineGLES *drawEngi
+ 		// Can't save, give up for now.
+ 		return;
+ 	}
++	// Under Emscripten, each write from the emulation thread waits for the browser's main thread. Do a single one.
++	setvbuf(f, nullptr, _IOFBF, 65536);
+ 	CacheHeader header;
+ 	header.magic = CACHE_HEADER_MAGIC;
+ 	header.version = CACHE_VERSION;

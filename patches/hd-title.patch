@@ -1,0 +1,217 @@
+diff --git a/SDL/WasmPanel.cpp b/SDL/WasmPanel.cpp
+index 76409a9..e94e7fd 100644
+--- a/SDL/WasmPanel.cpp
++++ b/SDL/WasmPanel.cpp
+@@ -6,6 +6,7 @@
+ #include <atomic>
+ #include <cmath>
+ #include <cstdlib>
++#include <ctime>
+ #include <mutex>
+ #include <string>
+ #include <vector>
+@@ -20,10 +21,12 @@
+ #include "Core/CoreTiming.h"
+ #include "Core/HLE/sceDisplay.h"
+ #include "Core/HLE/sceNet.h"
++#include "Core/HLE/sceRtc.h"
+ #include "Core/KeyMap.h"
+ #include "Core/RetroAchievements.h"
+ #include "Core/SaveState.h"
+ #include "Core/System.h"
++#include "SDL/WasmTitle.h"
+ 
+ static std::mutex g_panelLock;
+ static std::string g_panelState;
+@@ -41,6 +44,13 @@ static int g_stateCount;  // Finished save state requests, with the outcome of t
+ static bool g_stateOk;
+ static std::string g_stateText;
+ 
++// The game's own title screen, for pages that start straight into it. UI thread only, except g_titleState.
++static const char *const TITLE_STATE = "/title-state/title.ppst";
++static WasmTitle::Driver g_title;
++static int g_titleCount;  // Finished title state requests, with the outcome of the last one.
++static bool g_titleOk;
++static std::atomic<int> g_titleState;
++
+ struct PanelInt { const char *name; int *value; int low; int high; UIMessage message; bool notify; };
+ struct PanelBool { const char *name; bool *value; bool notify; };
+ static const PanelInt panelInts[] = {
+@@ -122,6 +132,30 @@ static void AfterState(SaveState::Status status, std::string_view message) {
+ 	System_RunOnMainThread(&Snapshot);
+ }
+ 
++// A title state is never one of the player's slots: it has its own file, no undo copy and no message.
++static void AfterTitleState(bool loaded, SaveState::Status status) {
++	g_statePending = false;
++	g_titleCount++;
++	g_titleOk = status != SaveState::Status::FAILURE;
++	if (!loaded || !g_titleOk) return;
++	// The state brings back the clock and buttons of the moment it was made. Saves need today's date.
++	RtcSetBaseTime((int32_t)(time(nullptr) - (time_t)(CoreTiming::GetGlobalTimeUs() / 1000000)));
++	__CtrlUpdateButtons(0, 0xFFFFFFFF);
++	__CtrlSetAnalogXY(0, 0.0f, 0.0f);
++	__CtrlSetAnalogXY(1, 0.0f, 0.0f);
++	g_title.Start();
++}
++
++static void TickTitle() {
++	int cursor = -1, at = WasmTitle::UNKNOWN;
++	if (g_screen == 1 && PSP_IsInited()) {
++		const std::string id = g_paramSFO.GetDiscID();
++		g_title.Tick(id);
++		at = WasmTitle::Look(id, &cursor);
++	}
++	g_titleState = at | (at == WasmTitle::MENU && cursor == WasmTitle::LOAD) << 3 | (int)g_title.Active() << 4 | (int)g_title.Ready() << 5 | (int)g_titleOk << 6 | (g_titleCount & 0xFF) << 8;
++}
++
+ // Replaces only the mappings of one kind, so rebinding a key leaves the controller alone.
+ static void Bind(int button, bool pad, const KeyMap::MultiInputMapping *added) {
+ 	std::vector<KeyMap::MultiInputMapping> mappings;
+@@ -160,6 +194,7 @@ bool WasmPanelStatePending() {
+ void WasmPanelSetScreen(int screen) {
+ 	g_screen = screen;
+ 	if (g_hold && !PSP_IsInited()) Hold(false);
++	TickTitle();
+ }
+ 
+ // Works on the running game's id, unlike the native buttons, which need its icon data loaded first.
+@@ -195,6 +230,7 @@ static void Run(const std::string &name, int value) {
+ 	// Both end the running game, so the page asks and stores the saves first.
+ 	if (name == "restart" && PSP_IsInited()) { Hold(false); System_PostUIMessage(UIMessage::REQUEST_GAME_RESET); }
+ 	if (name == "stop" && PSP_IsInited()) { Hold(false); System_PostUIMessage(UIMessage::REQUEST_GAME_STOP); }
++	if (name == "titleDrive") { if (value && PSP_IsInited()) g_title.Start(); else g_title.Stop(); }
+ 	if (name == "bind") g_bindTarget = value;
+ 	if (name == "clearKey") Bind(value, false, nullptr);
+ 	if (name == "clearPad") Bind(value, true, nullptr);
+@@ -206,13 +242,26 @@ static void Run(const std::string &name, int value) {
+ 		if (name == "load" && SaveState::HasSaveInSlot(prefix, slot)) { g_statePending = true; g_Config.iCurrentStateSlot = slot; SaveState::LoadSlot(prefix, slot, &AfterState); }
+ 		if (name == "undoLoad") { g_statePending = true; SaveState::UndoLoad(prefix, &AfterState); }
+ 		if (name == "undoSave") SaveState::UndoLastSave(prefix);
++		// Only the menu itself, at rest on LOAD, is worth keeping.
++		int cursor = -1;
++		if (name == "titleSave" && WasmTitle::Look(g_paramSFO.GetDiscID(), &cursor) == WasmTitle::MENU && cursor == WasmTitle::LOAD) {
++			g_statePending = true;
++			SaveState::Save(Path(TITLE_STATE), -1, [](SaveState::Status status, std::string_view) { AfterTitleState(false, status); });
++		}
++		if (name == "titleLoad" && WasmTitle::Supported(g_paramSFO.GetDiscID())) {
++			g_statePending = true;
++			SaveState::Load(Path(TITLE_STATE), -1, [](SaveState::Status status, std::string_view) { AfterTitleState(true, status); });
++		}
+ 	}
++	TickTitle();  // An answer to the page never comes with an older title state.
+ 	Snapshot();
+ }
+ 
+ // Called for every key press and axis move. True when the panel took the input for a new binding.
+ bool WasmPanelTakeInput(InputDeviceID device, int code, float axis, bool isAxis) {
+-	if (!g_bindTarget || (isAxis && std::fabs(axis) < 0.6f)) return false;
++	if (isAxis && std::fabs(axis) < 0.6f) return false;
++	if (g_title.Active()) return true;  // Nothing the player holds may choose in a menu not yet shown.
++	if (!g_bindTarget) return false;
+ 	const int button = g_bindTarget;
+ 	g_bindTarget = 0;
+ 	const InputMapping mapping = isAxis ? InputMapping(device, code, axis > 0 ? 1 : -1) : InputMapping(device, code);
+@@ -238,6 +287,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE int PPSSPP_PanelScreen() {
+ 	return g_screen;
+ }
+ 
++// Bits 0-2: where the title screen is (WasmTitle::At), 3: resting on LOAD, 4: on the way there, 5: arrived,
++// 6: the last title state request worked, 8-15: how many of those have finished.
++extern "C" EMSCRIPTEN_KEEPALIVE int PPSSPP_TitleState() {
++	return g_titleState;
++}
++
+ // Browser thread only: the copy stays valid until the next call.
+ extern "C" EMSCRIPTEN_KEEPALIVE const char *PPSSPP_PanelState() {
+ 	static std::string copy;
+diff --git a/SDL/WasmTitle.h b/SDL/WasmTitle.h
+new file mode 100644
+index 0000000..42d8f77
+--- /dev/null
++++ b/SDL/WasmTitle.h
+@@ -0,0 +1,84 @@
++// Finds a game's own title menu in its memory and, when asked, brings a starting game there.
++// Every step looks at what the game itself reports; nothing is timed blindly, and the confirm
++// button is never pressed, so no new game can start and no save can be touched.
++#pragma once
++#include <string>
++
++#include "Core/CoreTiming.h"
++#include "Core/HLE/sceCtrl.h"
++#include "Core/MemMap.h"
++
++namespace WasmTitle {
++
++enum At { UNKNOWN, STARTING, PRESS_START, MENU, INSIDE };  // INSIDE: one of the menu's own pages, or on the way.
++constexpr int LOAD = 1;  // Menu cursor: 0 START, 1 LOAD, 2 DATA INSTALL. DOWN goes 0, 1, 2, 0.
++
++struct Game {
++	const char *discId;
++	u32 mark[2][2];  // Addresses and values that are the same in every state of this exact program.
++	u32 object;      // Holds the title screen's object, or 0 before there is one.
++	u32 kind;        // Value at object + 0x44 for the title screen.
++};
++static const Game games[] = {
++	{ "NPJH50505", { { 0x08a2cb84, 0x088b4d28 }, { 0x08a2cb8c, 0x088b5c08 } }, 0x08a291f8, 0x08a2cb78 },
++};
++
++inline bool Supported(const std::string &discId) {
++	for (const Game &game : games) if (discId == game.discId) return true;
++	return false;
++}
++
++inline At Look(const std::string &discId, int *cursor) {
++	*cursor = -1;
++	for (const Game &game : games) {
++		if (discId != game.discId) continue;
++		for (const auto &mark : game.mark) if (!Memory::IsValid4AlignedAddress(mark[0]) || Memory::ReadUnchecked_U32(mark[0]) != mark[1]) return UNKNOWN;
++		const u32 object = Memory::ReadUnchecked_U32(game.object);
++		if (!object) return STARTING;
++		if (!Memory::IsValid4AlignedAddress(object) || !Memory::IsValid4AlignedAddress(object + 0x90) || Memory::ReadUnchecked_U32(object + 0x44) != game.kind) return UNKNOWN;
++		const u32 page = Memory::ReadUnchecked_U32(object + 0x48), step = Memory::ReadUnchecked_U32(object + 0x4c);
++		if (page == 0 && step == 10) return PRESS_START;
++		if (page != 0 || step != 20) return INSIDE;
++		*cursor = (int)Memory::ReadUnchecked_U32(object + 0x90);
++		return MENU;
++	}
++	return UNKNOWN;
++}
++
++class Driver {
++public:
++	void Start() { Release(); active_ = true; ready_ = false; steady_ = 0; free_ = 0; }
++	void Stop() { if (active_) Release(); active_ = false; }
++	bool Active() const { return active_; }
++	bool Ready() const { return ready_; }
++	// Call at least once per game frame.
++	void Tick(const std::string &discId) {
++		if (!active_) return;
++		const s64 frame = (s64)(CoreTiming::GetGlobalTimeUs() * 60 / 1001000);
++		if (frame == last_) return;
++		if (frame < last_) free_ = 0;  // The game was reset, or a state was loaded.
++		last_ = frame;
++		int cursor;
++		const At at = Look(discId, &cursor);
++		if (held_ && (frame >= up_ || at != heldAt_)) Release();
++		steady_ = at == MENU && cursor == LOAD && !held_ ? steady_ + 1 : 0;
++		if (steady_ >= 10) { ready_ = true; Stop(); return; }
++		if (held_ || frame < free_) return;
++		if (at == STARTING) Press(CTRL_START, at, frame, 8);
++		else if (at == PRESS_START) Press(CTRL_START, at, frame, 90);
++		else if (at == MENU && cursor != LOAD) Press(CTRL_DOWN, at, frame, 12);
++	}
++private:
++	void Press(u32 button, At at, s64 frame, int rest) {
++		held_ = button; heldAt_ = at; up_ = frame + 4; free_ = up_ + rest;
++		__CtrlUpdateButtons(button, 0);
++	}
++	void Release() { if (held_) __CtrlUpdateButtons(0, held_); held_ = 0; }
++	bool active_ = false, ready_ = false;
++	u32 held_ = 0;
++	At heldAt_ = UNKNOWN;
++	int steady_ = 0;
++	s64 last_ = -1, up_ = 0, free_ = 0;
++};
++
++}  // namespace WasmTitle

@@ -1,0 +1,70 @@
+--- a/SDL/SDLMain.cpp
++++ b/SDL/SDLMain.cpp
+@@ -30,0 +31 @@
++#include "UI/AudioCommon.h"
+@@ -153,0 +155,5 @@
++// Query before SDL consumes a complete block. No locking on the audio path.
++extern "C" EMSCRIPTEN_KEEPALIVE double hdMixerReadyMs() {
++	return g_granular.QueuedFrames() * 1000.0 / 44100.0;
++}
++
+@@ -1047 +1053,2 @@
+-	if (g_Config.bEnableWlan) {
++	// Keep the single-threaded path for standalone ELF/PBP launches.
++	if (g_Config.bEnableWlan || EM_ASM_INT({ return Module['hdDiscWorker'] ? 1 : 0; })) {
+@@ -1665,4 +1672,4 @@
+-	// WebSocket delivery shares this thread with NativeFrame.  A display-rate
+-	// callback adds a full frame of delay before the PSP can read a reply.
+-	// Keep network callbacks responsive; sceDisplay still paces the PSP clock.
+-	const int timeoutMs = g_Config.bEnableWlan ? 4 : std::max(1, (int)(1000.0f / fps));
++	// Drain pending GL work promptly so the worker can produce audio while
++	// the browser services SDL callbacks. sceDisplay still paces emulation.
++	const bool threaded = emuThreadState != (int)EmuThreadState::DISABLED;
++	const int timeoutMs = (threaded || g_Config.bEnableWlan) ? 4 : std::max(1, (int)(1000.0f / fps));
+--- a/Core/HW/GranularMixer.cpp
++++ b/Core/HW/GranularMixer.cpp
+@@ -4 +4,2 @@
+-#include "Core/HW/GranularMixer.h"
++#include "Core/HW/GranularMixer.h"
++#include <emscripten.h>
+@@ -93 +94,6 @@
+-	double inSampleRate = 44100;
++	// Drain persistent Web Audio backlog through the existing interpolator.
++	// Read the previous callback's bounded correction, never drop a block.
++	const double trim = EM_ASM_DOUBLE({
++		return typeof audioDebug !== 'undefined' ? audioDebug.queueTrim || 0 : 0;
++	});
++	double inSampleRate = 44100 * (1.0 + std::clamp(trim, 0.0, 0.005));
+@@ -127 +133,9 @@
+-	int actualQueueSize = m_queue_head - m_queue_tail;
++	int actualQueueSize = m_queue_head - m_queue_tail;
++	// Detect repeated/skipped audio even when the AudioWorklet ring stays full.
++	EM_ASM({
++		if (typeof audioDebug !== 'undefined') {
++			audioDebug.mixerUnderruns = $0;
++			audioDebug.mixerOverruns = $1;
++			audioDebug.mixerQueuedMs = $2 * 128000 / 44100;
++		}
++	}, underruns_, overruns_, actualQueueSize);
+--- a/Common/GPU/OpenGL/GLQueueRunner.cpp
++++ b/Common/GPU/OpenGL/GLQueueRunner.cpp
+@@ -1 +1,2 @@
+-#include "ppsspp_config.h"
++#include "ppsspp_config.h"
++#include <emscripten.h>
+@@ -231 +232,6 @@
+-			glGetProgramiv(program->program, GL_LINK_STATUS, &linkStatus);
++			glGetProgramiv(program->program, GL_LINK_STATUS, &linkStatus);
++			// A batch of synchronous links can outlast the worklet ring.
++			// Service due audio between links without advancing its clock.
++			EM_ASM({
++				if (Module['hdAudioPump']) Module['hdAudioPump']();
++			});
+--- a/Core/HW/GranularMixer.h
++++ b/Core/HW/GranularMixer.h
+@@ -51,0 +52,5 @@
++	u32 QueuedFrames() const {
++		const u32 head = m_queue_head.load(std::memory_order_acquire);
++		const u32 tail = m_queue_tail.load(std::memory_order_relaxed);
++		return (head - tail) * GRANULE_OVERLAP;
++	}

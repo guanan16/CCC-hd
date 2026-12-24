@@ -1,0 +1,96 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4f85d5b..6d2ba39 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -342,7 +342,11 @@ if(EMSCRIPTEN)
+ 	set(USING_GLES2 ON)
+ 	set(OPENGL_LIBRARIES "-sMIN_WEBGL_VERSION=2" "-sMAX_WEBGL_VERSION=2")
+ 	add_compile_options("-sUSE_SDL=2")
++	option(WASM_ENABLE_SSE "Use the SSE code paths through WASM SIMD" ON)
+ 	add_compile_options(-msimd128)
++	if(WASM_ENABLE_SSE)
++		add_compile_options(-msse4.1)
++	endif()
+ 	add_compile_options(-pthread)
+ 	add_compile_options(-fexceptions)
+ 	add_compile_definitions(PPSSPP_WASM_MAIN_LOOP_FPS=${WASM_MAIN_LOOP_FPS})
+diff --git a/Core/Config.cpp b/Core/Config.cpp
+index 522ccae..2c5d69e 100644
+--- a/Core/Config.cpp
++++ b/Core/Config.cpp
+@@ -135,7 +135,10 @@ int DefaultDepthRaster() {
+ // For 64-bit ARM and x86 with SIMD, enable depth raster.
+ #if PPSSPP_ARCH(ARM64_NEON) || PPSSPP_ARCH(SSE2)
+ 
+-#if PPSSPP_PLATFORM(ANDROID) || PPSSPP_PLATFORM(IOS)
++#if PPSSPP_PLATFORM(EMSCRIPTEN)
++	// CPU time is what's scarce in the browser.
++	return (int)DepthRasterMode::OFF;
++#elif PPSSPP_PLATFORM(ANDROID) || PPSSPP_PLATFORM(IOS)
+ 	return (int)DepthRasterMode::LOW_QUALITY;
+ #else
+ 	return (int)DepthRasterMode::DEFAULT;
+diff --git a/Core/MIPS/IR/IRInterpreter.cpp b/Core/MIPS/IR/IRInterpreter.cpp
+index ac8bd08..8412597 100644
+--- a/Core/MIPS/IR/IRInterpreter.cpp
++++ b/Core/MIPS/IR/IRInterpreter.cpp
+@@ -116,7 +116,7 @@ void IRApplyRounding(MIPSState *mips) {
+ 	if (fcr1Bits) {
+ 		int rmode = fcr1Bits & 3;
+ 		bool ftz = (fcr1Bits & 0x01000000) != 0;
+-#if PPSSPP_ARCH(SSE2)
++#if PPSSPP_ARCH(SSE2) && !PPSSPP_PLATFORM(EMSCRIPTEN)  // WASM has no control register for rounding.
+ 		u32 csr = _mm_getcsr() & ~0x6000;
+ 		// Translate the rounding mode bits to X86, the same way as in Asm.cpp.
+ 		if (rmode & 1) {
+@@ -147,7 +147,7 @@ void IRApplyRounding(MIPSState *mips) {
+ }
+ 
+ void IRRestoreRounding() {
+-#if PPSSPP_ARCH(SSE2)
++#if PPSSPP_ARCH(SSE2) && !PPSSPP_PLATFORM(EMSCRIPTEN)
+ 	// TODO: We should avoid this if we didn't apply rounding in the first place.
+ 	// In the meantime, clear out FTZ and rounding mode bits.
+ 	u32 csr = _mm_getcsr();
+diff --git a/Core/MIPS/IR/IRJit.cpp b/Core/MIPS/IR/IRJit.cpp
+index f495d4f..5573d87 100644
+--- a/Core/MIPS/IR/IRJit.cpp
++++ b/Core/MIPS/IR/IRJit.cpp
+@@ -63,7 +63,7 @@ IRJit::IRJit(MIPSState *mipsState, bool actualJit) : frontend_(mipsState->HasDef
+ 	opts.unalignedLoadStore = false;
+ 	opts.unalignedLoadStoreVec4 = true;
+ 	opts.preferVec4 = cpu_info.RiscV_V;
+-#elif PPSSPP_ARCH(ARM) || PPSSPP_ARCH(ARM64)
++#elif PPSSPP_ARCH(ARM) || PPSSPP_ARCH(ARM64) || PPSSPP_PLATFORM(EMSCRIPTEN)
+ 	opts.unalignedLoadStore = (opts.disableFlags & (uint32_t)JitDisable::LSU_UNALIGNED) == 0;
+ 	opts.unalignedLoadStoreVec4 = true;
+ 	opts.preferVec4 = true;
+diff --git a/ext/at3_standalone/atrac3plusdsp.cpp b/ext/at3_standalone/atrac3plusdsp.cpp
+index 63d4d7c..6348fd3 100644
+--- a/ext/at3_standalone/atrac3plusdsp.cpp
++++ b/ext/at3_standalone/atrac3plusdsp.cpp
+@@ -27,7 +27,7 @@
+ 
+ #include "ppsspp_config.h"
+ 
+-#if PPSSPP_ARCH(X86) || PPSSPP_ARCH(AMD64)
++#if PPSSPP_ARCH(SSE2)
+ 
+ #include <emmintrin.h>
+ 
+diff --git a/ppsspp_config.h b/ppsspp_config.h
+index 6f27446..687d75a 100644
+--- a/ppsspp_config.h
++++ b/ppsspp_config.h
+@@ -11,6 +11,11 @@
+ #if defined(__EMSCRIPTEN__)
+     #define PPSSPP_ARCH_32BIT 1
+     #define PPSSPP_PLATFORM_EMSCRIPTEN 1
++    // With -msimd128 and an -msse option, Emscripten implements the SSE intrinsics using WASM SIMD.
++    // This only enables code using intrinsics, not the x86 code generators.
++    #if defined(__wasm_simd128__) && defined(__SSE2__)
++        #define PPSSPP_ARCH_SSE2 1
++    #endif
+ #elif defined(_M_IX86) || defined(__i386__)
+     #define PPSSPP_ARCH_X86 1
+     #define PPSSPP_ARCH_32BIT 1

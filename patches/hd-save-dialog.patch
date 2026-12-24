@@ -1,0 +1,504 @@
+diff --git a/Common/MemArenaPosix.cpp b/Common/MemArenaPosix.cpp
+index a413f4e..9300b47 100644
+--- a/Common/MemArenaPosix.cpp
++++ b/Common/MemArenaPosix.cpp
+@@ -158,7 +158,7 @@ u8* MemArena::Find4GBBase() {
+ 		return hardcoded_ptr;
+ 	}
+ #elif defined(NO_MMAP)
+-    void* base = std::malloc(0x0A000000);
++    void* base = std::malloc(0x0C000000);
+     return static_cast<u8*>(base);
+ #else
+ 	size_t size = 0x10000000;
+diff --git a/Core/Dialog/PSPSaveDialog.cpp b/Core/Dialog/PSPSaveDialog.cpp
+index 07ed871..1b89483 100755
+--- a/Core/Dialog/PSPSaveDialog.cpp
++++ b/Core/Dialog/PSPSaveDialog.cpp
+@@ -27,6 +27,7 @@
+ #include "Common/Serialize/SerializeFuncs.h"
+ #include "Common/StringUtils.h"
+ #include "Common/Thread/ThreadUtil.h"
++#include "GPU/Common/TextureReplacer.h"
+ #include "Core/Dialog/PSPSaveDialog.h"
+ #include "Core/FileSystems/MetaFileSystem.h"
+ #include "Core/Util/PPGeDraw.h"
+@@ -536,7 +537,7 @@ void PSPSaveDialog::DisplaySaveDataInfo1() {
+ 		auto di = GetI18NCategory(I18NCat::DIALOG);
+ 		PPGeStyle textStyle = FadedStyle(PPGeAlign::BOX_VCENTER, 0.6f);
+ 		PPGeDrawText(di->T("Corrupted Data"), 180, 136, textStyle);
+-		PPGeDrawText(saveInfo.title, 175, 159, saveTitleStyle);
++		PPGeDrawText(TextureReplacer::ConvertDialogText(saveInfo.title), 175, 159, saveTitleStyle);
+ 	} else if (saveInfo.size == 0) {
+ 		auto di = GetI18NCategory(I18NCat::DIALOG);
+ 		PPGeStyle textStyle = FadedStyle(PPGeAlign::BOX_VCENTER, 0.6f);
+@@ -551,10 +552,10 @@ void PSPSaveDialog::DisplaySaveDataInfo1() {
+ 		s64 sizeK = saveInfo.size / 1024;
+ 
+ 		PPGeDrawRect(180, 136, 480, 137, CalcFadedColor(0xFFFFFFFF));
+-		std::string titleTxt = saveInfo.title;
++		std::string titleTxt = TextureReplacer::ConvertDialogText(saveInfo.title);
+ 		std::string timeTxt = StringFromFormat("%s   %s  %lld KB", date_year, hour_time, sizeK);
+-		std::string saveTitleTxt = saveInfo.saveTitle;
+-		std::string saveDetailTxt = saveInfo.saveDetail;
++		std::string saveTitleTxt = TextureReplacer::ConvertDialogText(saveInfo.saveTitle);
++		std::string saveDetailTxt = TextureReplacer::ConvertDialogText(saveInfo.saveDetail);
+ 
+ 		PPGeStyle titleStyle = FadedStyle(PPGeAlign::BOX_BOTTOM, 0.6f);
+ 		titleStyle.color = CalcFadedColor(0xFFC0C0C0);
+@@ -596,7 +597,7 @@ void PSPSaveDialog::DisplaySaveDataInfo2(bool showNewData) {
+ 	s64 sizeK = data_size / 1024;
+ 
+ 	PPGeStyle textStyle = FadedStyle(PPGeAlign::BOX_LEFT, 0.5f);
+-	std::string title = SanitizeUTF8(std::string(save_title, strnlen(save_title, 128)));
++	std::string title = TextureReplacer::ConvertDialogText(SanitizeUTF8(std::string(save_title, strnlen(save_title, 128))));
+ 	std::string saveinfoTxt = StringFromFormat("%s\n%s  %s\n%lld KB", title.c_str(), date_year, hour_time, sizeK);
+ 	PPGeDrawText(saveinfoTxt.c_str(), 8, 200, textStyle);
+ }
+diff --git a/Core/Util/PPGeDraw.cpp b/Core/Util/PPGeDraw.cpp
+index 703a10b..a3c8fd9 100644
+--- a/Core/Util/PPGeDraw.cpp
++++ b/Core/Util/PPGeDraw.cpp
+@@ -121,17 +121,22 @@ struct PPGeTextDrawerCacheKey {
+ 			return align < other.align;
+ 		if (wrapWidth != other.wrapWidth)
+ 			return wrapWidth < other.wrapWidth;
++		if (pixelScale != other.pixelScale)
++			return pixelScale < other.pixelScale;
+ 		return text < other.text;
+ 	}
+ 	std::string text;
+ 	int align;
+ 	float wrapWidth;
++	int pixelScale = 0;
+ };
+ 
+ struct PPGeTextDrawerImage {
+ 	PPGeTextDrawerImage() : entry(0) {}
+ 	TextStringEntry entry;
+ 	u32 ptr;
++	// Bitmap pixels per unscaled text pixel.
++	int pixelScale = 1;
+ };
+ 
+ static std::map<PPGeTextDrawerCacheKey, PPGeTextDrawerImage> textDrawerImages;
+@@ -760,9 +765,10 @@ static AtlasTextMetrics BreakLines(std::string_view text, const AtlasFont &atlas
+ 
+ #include <emscripten.h>
+ 
+-// PPGe runs in a worker. Reuse its text layout and bitmap cache, drawing only
+-// strings with missing glyphs through the browser's installed font fallback.
+-EM_JS(int, DialogCanvas, (const char *text, int length, int size, unsigned char *out, int w, int h), {
++// PPGe runs in a worker. Reuse its text layout and bitmap cache, but draw every string
++// through the browser's installed fonts, at a size that suits the output resolution.
++// A lone button symbol is stroked instead, so it doesn't depend on the font's metrics.
++EM_JS(int, DialogCanvas, (const char *text, int length, int size, int traditional, unsigned char *out, int w, int h), {
+ 	try {
+ 		if (!Module['dialog2D']) {
+ 			Module['dialog2D'] = new OffscreenCanvas(1, 1).getContext('2d', {willReadFrequently: true});
+@@ -770,19 +776,40 @@ EM_JS(int, DialogCanvas, (const char *text, int length, int size, unsigned char
+ 		const ctx = Module['dialog2D'];
+ 		if (!ctx || !text) return ctx ? 1 : 0;
+ 		const lines = UTF8ToString(text, length).split('\n');
+-		const font = size + 'px "Microsoft YaHei", "Microsoft JhengHei", sans-serif';
++		const families = ['"Microsoft YaHei", "PingFang SC"', '"Microsoft JhengHei", "PingFang TC"'];
++		if (traditional) families.reverse();
++		const font = size + 'px ' + families.join(', ') + ', sans-serif';
+ 		const lineHeight = Math.ceil(size * 4 / 3);
++		const symbol = lines.length === 1 && lines[0].length === 1 ? '\u25CB\u2715\u25B3\u25A1'.indexOf(lines[0]) : -1;
+ 		if (!out) {
++			if (symbol >= 0) return (lineHeight << 16) | lineHeight;
+ 			ctx.font = font;
+ 			let width = 1;
+ 			for (const line of lines) width = Math.max(width, Math.ceil(ctx.measureText(line).width));
+-			return (Math.min(512, lines.length * lineHeight) << 16) | Math.min(1024, width);
++			return (Math.min(16384, lines.length * lineHeight) << 16) | Math.min(16384, width);
+ 		}
+ 		ctx.canvas.width = w;
+ 		ctx.canvas.height = h;
+ 		ctx.font = font;
+-		for (let i = 0; i < lines.length && i * lineHeight < h; i++)
+-			ctx.fillText(lines[i], 0, i * lineHeight + size);
++		if (symbol >= 0) {
++			const at = v => v * h;
++			ctx.lineWidth = at(0.09);
++			ctx.beginPath();
++			if (symbol === 0) {
++				ctx.arc(at(0.5), at(0.5), at(0.4), 0, 2 * Math.PI);
++			} else if (symbol === 1) {
++				ctx.moveTo(at(0.12), at(0.12)); ctx.lineTo(at(0.88), at(0.88));
++				ctx.moveTo(at(0.88), at(0.12)); ctx.lineTo(at(0.12), at(0.88));
++			} else if (symbol === 2) {
++				ctx.moveTo(at(0.5), at(0.12)); ctx.lineTo(at(0.92), at(0.84)); ctx.lineTo(at(0.08), at(0.84)); ctx.closePath();
++			} else {
++				ctx.rect(at(0.14), at(0.14), at(0.72), at(0.72));
++			}
++			ctx.stroke();
++		} else {
++			for (let i = 0; i < lines.length && i * lineHeight < h; i++)
++				ctx.fillText(lines[i], 0, i * lineHeight + size * 1.08);
++		}
+ 		const pixels = ctx.getImageData(0, 0, w, h).data;
+ 		for (let i = 0; i < w * h; i++) HEAPU8[out + i] = pixels[4 * i + 3];
+ 		return 1;
+@@ -798,8 +825,20 @@ class DialogTextDrawer final : public TextDrawer {
+ 	void ClearFonts() override {}
+ 	bool SupportsColorEmoji() const override { return false; }
+ 
++	// Draws the bitmaps larger while keeping the layout in unscaled text pixels.
++	void SetPixelScale(int scale) {
++		if (scale == pixelScale_)
++			return;
++		const FontStyle style = fontStyle_;
++		ClearCache();
++		fontStyle_ = style;
++		pixelScale_ = scale;
++		SetForcedDPIScale(1.0f / scale);
++	}
++	int PixelScale() const { return pixelScale_; }
++
+ 	void MeasureStringInternal(std::string_view s, float *w, float *h) override {
+-		int dims = DialogCanvas(s.data(), s.size(), fontStyle_.sizePts * 4 / 3, nullptr, 0, 0);
++		int dims = Canvas(s, nullptr, 0, 0);
+ 		*w = dims & 0xffff;
+ 		*h = dims >> 16;
+ 	}
+@@ -812,37 +851,50 @@ class DialogTextDrawer final : public TextDrawer {
+ 			return false;
+ 		int stride = ((int)w + 1) & ~1;
+ 		bitmap.resize(stride * (int)h);
+-		if (!DialogCanvas(s.data(), s.size(), fontStyle_.sizePts * 4 / 3, bitmap.data(), stride, h))
++		if (!Canvas(s, bitmap.data(), stride, h))
+ 			return false;
+ 		entry.width = w;
+ 		entry.bmWidth = stride;
+ 		entry.height = entry.bmHeight = h;
+ 		return true;
+ 	}
+-};
+ 
+-static bool HasTextDrawer(std::string_view s) {
+-	if (g_ppge_atlas.num_fonts) {
+-		UTF8 utf(s);
+-		while (!utf.end()) {
+-			u32 ch = utf.next();
+-			if (ch >= 0x80 && !g_ppge_atlas.fonts[0].getChar(ch))
+-				goto needFont;
+-		}
+-		return false;
++private:
++	int Canvas(std::string_view s, uint8_t *out, int w, int h) const {
++		return DialogCanvas(s.data(), (int)s.size(), fontStyle_.sizePts * 4 / 3 * pixelScale_, g_Config.sLanguageIni == "zh_TW", out, w, h);
+ 	}
+-needFont:
++
++	int pixelScale_ = 1;
++};
++
++static DialogTextDrawer *dialogTextDrawer = nullptr;
++
++// Dialog text is at most 0.6 PSP pixels per unscaled text pixel, see the styles in Core/Dialog.
++static int DialogPixelScale() {
++	// The software renderer is limited to the PSP's texture size, and to its resolution.
++	if (g_Config.bSoftwareRendering)
++		return 1;
++	const CoreParameter &core = PSP_CoreParameter();
++	float perPixel = std::min(core.pixelWidth / 480.0f, core.pixelHeight / 272.0f);
++	perPixel = std::min(perPixel, (float)core.renderScaleFactor);
++	return std::clamp((int)ceilf(perPixel * 0.6f), 1, 4);
++}
++
++static bool HasTextDrawer() {
+ 	// We create this on first use so it's on the correct thread.
+ 	if (textDrawerInited) {
++		if (textDrawer)
++			dialogTextDrawer->SetPixelScale(DialogPixelScale());
+ 		return textDrawer != nullptr;
+ 	}
+ 
+ 	// Should we pass a draw_? Yes! UWP requires it.
+-	textDrawer = DialogCanvas(nullptr, 0, 0, nullptr, 0, 0) ? new DialogTextDrawer(g_draw) : nullptr;
++	textDrawer = dialogTextDrawer = DialogCanvas(nullptr, 0, 0, 0, nullptr, 0, 0) ? new DialogTextDrawer(g_draw) : nullptr;
+ 	if (textDrawer) {
+ 		textDrawer->SetFontScale(1.0f, 1.0f);
+ 		textDrawer->SetForcedDPIScale(1.0f);
+ 		textDrawer->SetOrCreateFont(FontStyle(FontFamily::SansSerif, 18, FontStyleFlags::Default));
++		dialogTextDrawer->SetPixelScale(DialogPixelScale());
+ 	}
+ 	textDrawerInited = true;
+ 	return textDrawer != nullptr;
+@@ -855,7 +907,7 @@ static std::string PPGeSanitizeText(std::string_view text) {
+ void PPGeMeasureText(float *w, float *h, std::string_view text, float scale, int WrapType, int wrapWidth) {
+ 	std::string s = PPGeSanitizeText(text);
+ 
+-	if (HasTextDrawer(s)) {
++	if (HasTextDrawer()) {
+ 		float mw, mh;
+ 		textDrawer->SetFontScale(scale, scale);
+ 		int dtalign = (WrapType & PPGE_LINE_WRAP_WORD) ? FLAG_WRAP_TEXT : 0;
+@@ -971,6 +1023,18 @@ inline int GetPow2(int x) {
+ 	return ret;
+ }
+ 
++constexpr u32 MAX_TEXT_IMAGE_SIZE = 768 * 1024;
++
++static PPGeTextDrawerImage PPGeGetTextImage(std::string_view text, const PPGeStyle &style, float maxWidth, bool wrap);
++
++static PPGeTextDrawerImage PPGeGetSmallerTextImage(std::string_view text, const PPGeStyle &style, float maxWidth, bool wrap) {
++	const int pixelScale = dialogTextDrawer->PixelScale();
++	dialogTextDrawer->SetPixelScale(pixelScale / 2);
++	PPGeTextDrawerImage im = PPGeGetTextImage(text, style, maxWidth, wrap);
++	dialogTextDrawer->SetPixelScale(pixelScale);
++	return im;
++}
++
+ static PPGeTextDrawerImage PPGeGetTextImage(std::string_view text, const PPGeStyle &style, float maxWidth, bool wrap) {
+ 	int tdalign = 0;
+ 	tdalign |= FLAG_ELLIPSIZE_TEXT;
+@@ -978,14 +1042,17 @@ static PPGeTextDrawerImage PPGeGetTextImage(std::string_view text, const PPGeSty
+ 		tdalign |= FLAG_WRAP_TEXT;
+ 	}
+ 
+-	PPGeTextDrawerCacheKey key{ std::string(text), tdalign, maxWidth / style.scale };
++	PPGeTextDrawerCacheKey key{ std::string(text), tdalign, maxWidth / style.scale, dialogTextDrawer->PixelScale() };
+ 	PPGeTextDrawerImage im{};
+ 
+ 	auto cacheItem = textDrawerImages.find(key);
+ 	if (cacheItem != textDrawerImages.end()) {
+ 		im = cacheItem->second;
+ 		cacheItem->second.entry.lastUsedFrame = gpuStats.numFlips;
++		if (!im.ptr && key.pixelScale > 1)
++			im = PPGeGetSmallerTextImage(text, style, maxWidth, wrap);
+ 	} else {
++		im.pixelScale = key.pixelScale;
+ 		std::vector<uint8_t> bitmapData;
+ 		textDrawer->SetFontScale(style.scale, style.scale);
+ 		Bounds b(0, 0, maxWidth, 272.0f);
+@@ -996,7 +1063,15 @@ static PPGeTextDrawerImage PPGeGetTextImage(std::string_view text, const PPGeSty
+ 		int bufwBytes = ((im.entry.bmWidth + 31) / 32) * 16;
+ 		u32 sz = bufwBytes * (im.entry.bmHeight + 1);
+ 		u32 origSz = sz;
+-		im.ptr = __PPGeDoAlloc(sz, true, "PPGeText");
++		// Kernel RAM is only 4 MB, so long texts have to do with fewer pixels.
++		bool tooLarge = sz > MAX_TEXT_IMAGE_SIZE || im.entry.bmWidth > 4096 || im.entry.bmHeight > 4096;
++		im.ptr = im.pixelScale > 1 && tooLarge ? 0 : __PPGeDoAlloc(sz, true, "PPGeText");
++		if (!im.ptr && im.pixelScale > 1) {
++			// Remember that this size doesn't work.
++			im.entry.lastUsedFrame = gpuStats.numFlips;
++			textDrawerImages[key] = im;
++			return PPGeGetSmallerTextImage(text, style, maxWidth, wrap);
++		}
+ 
+ 		if (bitmapData.size() & 1)
+ 			bitmapData.resize(bitmapData.size() + 1);
+@@ -1032,9 +1107,10 @@ static void PPGeDrawTextImage(const PPGeTextDrawerImage &im, float x, float y, c
+ 
+ 	// Sometimes our texture can be larger than 512 wide, which means we need to tile it.
+ 	int bufw = ((im.entry.bmWidth + 31) / 32) * 32;
+-	int tile1bmWidth = std::min(512, im.entry.bmWidth);
+-	int tile2bmWidth = tile1bmWidth == 512 ? im.entry.bmWidth - 512 : 0;
+-	bool hasTile2 = tile2bmWidth != 0;
++	// Only the software renderer has that limit, the others take the atlas and this in one piece.
++	bool hasTile2 = g_Config.bSoftwareRendering && im.entry.bmWidth > 512;
++	int tile1bmWidth = hasTile2 ? 512 : im.entry.bmWidth;
++	int tile2bmWidth = im.entry.bmWidth - tile1bmWidth;
+ 
+ 	// Now figure the tile shift value.
+ 	int tile1wp2 = GetPow2(tile1bmWidth);
+@@ -1046,8 +1122,9 @@ static void PPGeDrawTextImage(const PPGeTextDrawerImage &im, float x, float y, c
+ 	WriteCmd(GE_CMD_TEXSIZE0, tile1wp2 | (hp2 << 8));
+ 	WriteCmd(GE_CMD_TEXFLUSH, 0);
+ 
+-	float w = im.entry.width * style.scale;
+-	float h = im.entry.height * style.scale;
++	float scale = style.scale / im.pixelScale;
++	float w = im.entry.width * scale;
++	float h = im.entry.height * scale;
+ 
+ 	if (style.align & PPGeAlign::BOX_HCENTER)
+ 		x -= w / 2.0f;
+@@ -1059,8 +1136,8 @@ static void PPGeDrawTextImage(const PPGeTextDrawerImage &im, float x, float y, c
+ 		y -= h;
+ 
+ 	BeginVertexData();
+-	float tile2x = 512 * style.scale;
+-	float tile1w = hasTile2 ? 512.0f * style.scale : w;
++	float tile2x = 512 * scale;
++	float tile1w = hasTile2 ? 512.0f * scale : w;
+ 	float tile2w = hasTile2 ? w - tile1w : 0.0f;
+ 	float tile1u1 = hasTile2 ? 1.0f : (float)im.entry.width / (1 << tile1wp2);
+ 	float tile2u1 = hasTile2 ? (float)(im.entry.width - 512) / (1 << tile2wp2) : 0.0f;
+@@ -1138,7 +1215,7 @@ void PPGeDrawText(std::string_view text, float x, float y, const PPGeStyle &styl
+ 		return;
+ 	}
+ 
+-	if (HasTextDrawer(str)) {
++	if (HasTextDrawer()) {
+ 		PPGeTextDrawerImage im = PPGeGetTextImage(str, style, 480.0f - x, false);
+ 		if (im.ptr) {
+ 			PPGeDrawTextImage(im, x, y, style);
+@@ -1189,7 +1266,7 @@ void PPGeDrawTextWrapped(std::string_view text, float x, float y, float wrapWidt
+ 	zoom = std::min(zoom, PSP_CoreParameter().renderScaleFactor);
+ 	float maxScaleDown = zoom == 1 ? 1.3f : 2.0f;
+ 
+-	if (HasTextDrawer(s)) {
++	if (HasTextDrawer()) {
+ 		float actualWidth, actualHeight;
+ 		Bounds b(0, 0, wrapWidth <= 0 ? 480.0f - x : wrapWidth, wrapHeight);
+ 		int tdalign = 0;
+@@ -1348,6 +1425,24 @@ void PPGeDrawImage(ImageID atlasImage, float x, float y, float w, float h, const
+ 	if (!img) {
+ 		return;
+ 	}
++
++	static const struct { ImageID image; const char *symbol; } symbols[] = {
++		{ ImageID("I_CIRCLE"), "\u25CB" }, { ImageID("I_CROSS"), "\u2715" }, { ImageID("I_TRIANGLE"), "\u25B3" }, { ImageID("I_SQUARE"), "\u25A1" },
++	};
++	for (const auto &it : symbols) {
++		if (atlasImage == it.image && HasTextDrawer()) {
++			PPGeStyle symbolStyle = style;
++			symbolStyle.align = PPGeAlign::BOX_LEFT;
++			symbolStyle.scale = 1.0f;
++			PPGeTextDrawerImage im = PPGeGetTextImage(it.symbol, symbolStyle, 480.0f, false);
++			if (im.ptr) {
++				symbolStyle.scale = h * im.pixelScale / im.entry.height;
++				PPGeDrawTextImage(im, x, y, symbolStyle);
++				return;
++			}
++		}
++	}
++
+ 	BeginVertexData();
+ 	if (style.hasShadow) {
+ 		for (float dy = 0.0f; dy <= 2.0f; dy += 1.0f) {
+@@ -1470,7 +1565,11 @@ bool PPGeImage::Load() {
+ 	}
+ 
+ 	u32 dataSize = width_ * height_ * 4;
+-	u32 texSize = dataSize + width_ * 4;
++	// The texture is read as a power of two, so past the end of the image. Clear all of that,
++	// or its hash changes with whatever follows and no replacement texture can match.
++	int texW = 1 << GetPow2(width_);
++	int texH = 1 << GetPow2(height_);
++	u32 texSize = (width_ * texH + texW - width_) * 4;
+ 	texture_ = __PPGeDoAlloc(texSize, true, "Savedata Icon");
+ 	if (texture_ == 0) {
+ 		free(textureData);
+diff --git a/GPU/Common/TextureCacheCommon.cpp b/GPU/Common/TextureCacheCommon.cpp
+index a5216d5..07e609e 100644
+--- a/GPU/Common/TextureCacheCommon.cpp
++++ b/GPU/Common/TextureCacheCommon.cpp
+@@ -2928,7 +2928,8 @@ bool TextureCacheCommon::PrepareBuildTexture(BuildTexturePlan &plan, TexCacheEnt
+ 		}
+ 	}
+ 
+-	bool canReplace = !isPPGETexture;
++	// Save icons are the only PPGe textures that come from the game. The rest is text and the atlas.
++	bool canReplace = !isPPGETexture || entry->format == GE_TFMT_8888;
+ 	if (entry->status & TexCacheEntry::TexStatus::STATUS_CLUT_GPU) {
+ 		_dbg_assert_(entry->format == GE_TFMT_CLUT4 || entry->format == GE_TFMT_CLUT8);
+ 		plan.decodeToClut8 = true;
+diff --git a/GPU/Common/TextureReplacer.cpp b/GPU/Common/TextureReplacer.cpp
+index e0add5a..b49fdfb 100644
+--- a/GPU/Common/TextureReplacer.cpp
++++ b/GPU/Common/TextureReplacer.cpp
+@@ -61,7 +61,38 @@ TextureReplacer::TextureReplacer(Draw::DrawContext *draw) {
+ 	if (draw->GetDataFormatSupport(Draw::DataFormat::ETC2_R8G8B8_UNORM_BLOCK)) formatSupport_.etc2 = true;
+ }
+ 
++// Used by the system dialogs, which don't have access to the GPU's replacer.
++static std::mutex g_dialogTextLock;
++static std::map<std::string, std::string, std::less<>> g_dialogText;
++static size_t g_dialogTextMaxLength;
++
++static void ClearDialogText() {
++	std::lock_guard<std::mutex> guard(g_dialogTextLock);
++	g_dialogText.clear();
++	g_dialogTextMaxLength = 0;
++}
++
++std::string TextureReplacer::ConvertDialogText(std::string_view text) {
++	std::lock_guard<std::mutex> guard(g_dialogTextLock);
++	std::string result;
++	for (size_t i = 0; i < text.size(); ) {
++		auto match = g_dialogText.end();
++		size_t len = std::min(g_dialogTextMaxLength, text.size() - i);
++		for (; len > 0 && match == g_dialogText.end(); --len)
++			match = g_dialogText.find(text.substr(i, len));
++		if (match != g_dialogText.end()) {
++			result += match->second;
++			i += match->first.size();
++		} else {
++			result += text[i++];
++		}
++	}
++	return result;
++}
++
+ TextureReplacer::~TextureReplacer() {
++	ClearDialogText();
++
+ 	for (auto iter : levelCache_) {
+ 		delete iter.second;
+ 	}
+@@ -91,6 +122,7 @@ void TextureReplacer::NotifyConfigChanged() {
+ 	if (!replaceEnabled_ && wasReplaceEnabled) {
+ 		delete vfs_;
+ 		vfs_ = nullptr;
++		ClearDialogText();
+ 		Decimate(ReplacerDecimateMode::ALL);
+ 	} else if (!wasReplaceEnabled && replaceEnabled_) {
+ 		std::string error;
+@@ -118,6 +150,7 @@ bool TextureReplacer::LoadIni(std::string *error, bool notify) {
+ 	hashranges_.clear();
+ 	filtering_.clear();
+ 	reducehashranges_.clear();
++	ClearDialogText();
+ 
+ 	allowVideo_ = false;
+ 	ignoreAddress_ = false;
+@@ -403,6 +436,17 @@ bool TextureReplacer::LoadIniValues(IniFile &ini, VFSBackend *dir, bool isOverri
+ 		}
+ 	}
+ 
++	if (ini.HasSection("dialogtext")) {
++		// Format: text = replacement
++		std::lock_guard<std::mutex> guard(g_dialogTextLock);
++		for (const auto &line : ini.GetOrCreateSection("dialogtext")->Lines()) {
++			if (line.Key().empty())
++				continue;
++			g_dialogText[std::string(line.Key())] = line.Value();
++			g_dialogTextMaxLength = std::max(g_dialogTextMaxLength, line.Key().size());
++		}
++	}
++
+ 	if (ini.HasSection("reducehashranges")) {
+ 		auto reducehashranges = ini.GetOrCreateSection("reducehashranges")->ToMap();
+ 		// Format: w,h = reducehashvalues
+diff --git a/GPU/Common/TextureReplacer.h b/GPU/Common/TextureReplacer.h
+index 1bef81f..c5b730f 100644
+--- a/GPU/Common/TextureReplacer.h
++++ b/GPU/Common/TextureReplacer.h
+@@ -126,6 +126,9 @@ class TextureReplacer {
+ 	int GetNumTrackedTextures() const { return (int)cache_.size(); }
+ 	int GetNumCachedReplacedTextures() const { return (int)levelCache_.size(); }
+ 
++	// Applies the [dialogtext] table of the texture pack, longest match first. For display only.
++	static std::string ConvertDialogText(std::string_view text);
++
+ 	static std::string HashName(u64 cachekey, u32 hash, int level);
+ 
+ protected:
+diff --git a/assets/lang/zh_TW.ini b/assets/lang/zh_TW.ini
+index 46c4c1d..214e816 100644
+--- a/assets/lang/zh_TW.ini
++++ b/assets/lang/zh_TW.ini
+@@ -444,7 +444,7 @@ Dumps = 傾印
+ Edit = 編輯
+ Enable All = 全部啟用
+ Enabled = 已啟用
+-Enter = 輸入
++Enter = 確定
+ Exit = 離開
+ Failed to connect to server, check your internet connection. = 無法連線至伺服器，請檢查您的網際網路連線。
+ Failed to log in, check your username and password. = 無法登入，請檢查您的使用者名稱和密碼。

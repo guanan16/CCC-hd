@@ -1,0 +1,215 @@
+diff --git a/SDL/WasmPanel.cpp b/SDL/WasmPanel.cpp
+index 4076bf2..4aeac77 100644
+--- a/SDL/WasmPanel.cpp
++++ b/SDL/WasmPanel.cpp
+@@ -3,6 +3,7 @@
+ // leaves a fresh JSON snapshot behind for the page to read.
+ #include <emscripten.h>
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <cstdlib>
+ #include <mutex>
+@@ -16,6 +17,8 @@
+ #include "Core/Config.h"
+ #include "Core/ConfigValues.h"
+ #include "Core/ELF/ParamSFO.h"
++#include "Core/CoreTiming.h"
++#include "Core/HLE/sceDisplay.h"
+ #include "Core/HLE/sceNet.h"
+ #include "Core/KeyMap.h"
+ #include "Core/RetroAchievements.h"
+@@ -27,6 +30,17 @@ static std::string g_panelState;
+ static int g_panelSerial;
+ static int g_bindTarget;  // PSP button waiting for a key, 0 when idle.
+ 
++// While the page's pause menu is up the game stands still, but the UI thread keeps drawing the
++// last picture and running commands. UI thread only, except g_screen.
++static bool g_hold;
++static int g_holdId;  // Number of the last pause request answered.
++static bool g_statePending;  // A save state request that has to run although the game is held.
++static std::vector<UIMessage> g_afterHold;  // Need a running game, or the held picture turns black.
++static std::atomic<int> g_screen;  // 0: a native screen is on top, 1: the game, 2: the game is booting.
++static int g_stateCount;  // Finished save state requests, with the outcome of the last one.
++static bool g_stateOk;
++static std::string g_stateText;
++
+ struct PanelInt { const char *name; int *value; int low; int high; UIMessage message; bool notify; };
+ struct PanelBool { const char *name; bool *value; bool notify; };
+ static const PanelInt panelInts[] = {
+@@ -50,6 +64,12 @@ static void Snapshot() {
+ 	for (const PanelBool &item : panelBools) json.writeBool(item.name, *item.value);
+ 	json.writeBool("perGame", g_Config.IsGameSpecific());
+ 	json.writeBool("running", PSP_IsInited());
++	json.writeBool("paused", g_hold);
++	json.writeInt("pauseId", g_holdId);
++	json.writeInt("gameMs", PSP_IsInited() ? (int)(CoreTiming::GetGlobalTimeUs() / 1000) : 0);
++	json.writeInt("stateCount", g_stateCount);
++	json.writeBool("stateOk", g_stateOk);
++	json.writeString("stateText", g_stateText);
+ 	json.writeBool("statesAllowed", !Achievements::HardcoreModeActive() && NetworkAllowSaveState());
+ 	if (PSP_IsInited()) {
+ 		const std::string prefix = SaveState::GetGamePrefix(g_paramSFO);
+@@ -93,6 +113,10 @@ static void Snapshot() {
+ }
+ 
+ static void AfterState(SaveState::Status status, std::string_view message) {
++	g_statePending = false;
++	g_stateCount++;
++	g_stateOk = status != SaveState::Status::FAILURE;
++	g_stateText = std::string(message);
+ 	if (!message.empty())
+ 		g_OSD.Show(status == SaveState::Status::SUCCESS ? OSDType::MESSAGE_SUCCESS : OSDType::MESSAGE_ERROR, message, status == SaveState::Status::SUCCESS ? 2.0 : 5.0);
+ 	System_RunOnMainThread(&Snapshot);
+@@ -110,17 +134,46 @@ static void Bind(int button, bool pad, const KeyMap::MultiInputMapping *added) {
+ 	g_Config.Save("panel controls");
+ }
+ 
++static void Notify(UIMessage message) {
++	if (g_hold) g_afterHold.push_back(message); else System_PostUIMessage(message);
++}
++
++// Online the game must go on, as with PPSSPP's own pause menu.
++static void Hold(bool hold) {
++	if (hold && (g_screen != 1 || IsNetworkConnected())) return;
++	if (g_hold && !hold) __DisplaySetWasPaused();
++	g_hold = hold;
++	if (hold) return;
++	for (UIMessage message : g_afterHold) System_PostUIMessage(message);
++	g_afterHold.clear();
++}
++
++bool WasmPanelHoldsGame() {
++	return g_hold && PSP_IsInited();
++}
++
++bool WasmPanelStatePending() {
++	return g_statePending;
++}
++
++// Called every frame. Leaving the game by any other way ends the hold.
++void WasmPanelSetScreen(int screen) {
++	g_screen = screen;
++	if (g_hold && !PSP_IsInited()) Hold(false);
++}
++
+ static void Run(const std::string &name, int value) {
++	if (name == "pause") { g_holdId = value; Hold(value != 0); }
+ 	for (const PanelInt &item : panelInts) {
+ 		if (name != item.name) continue;
+ 		*item.value = std::clamp(value, item.low, item.high);
+-		if (item.notify) System_PostUIMessage(item.message);
++		if (item.notify) Notify(item.message);
+ 		g_Config.Save("panel");
+ 	}
+ 	for (const PanelBool &item : panelBools) {
+ 		if (name != item.name) continue;
+ 		*item.value = value != 0;
+-		if (item.notify) System_PostUIMessage(UIMessage::GPU_CONFIG_CHANGED);
++		if (item.notify) Notify(UIMessage::GPU_CONFIG_CHANGED);
+ 		g_Config.Save("panel");
+ 	}
+ 	if (name == "bind") g_bindTarget = value;
+@@ -130,9 +183,9 @@ static void Run(const std::string &name, int value) {
+ 	if (PSP_IsInited() && !Achievements::HardcoreModeActive() && NetworkAllowSaveState()) {
+ 		const std::string prefix = SaveState::GetGamePrefix(g_paramSFO);
+ 		const int slot = std::clamp(value, 0, g_Config.iSaveStateSlotCount - 1);
+-		if (name == "save") { g_Config.iCurrentStateSlot = slot; SaveState::SaveSlot(prefix, slot, &AfterState); }
+-		if (name == "load" && SaveState::HasSaveInSlot(prefix, slot)) { g_Config.iCurrentStateSlot = slot; SaveState::LoadSlot(prefix, slot, &AfterState); }
+-		if (name == "undoLoad") SaveState::UndoLoad(prefix, &AfterState);
++		if (name == "save") { g_statePending = true; g_Config.iCurrentStateSlot = slot; SaveState::SaveSlot(prefix, slot, &AfterState); }
++		if (name == "load" && SaveState::HasSaveInSlot(prefix, slot)) { g_statePending = true; g_Config.iCurrentStateSlot = slot; SaveState::LoadSlot(prefix, slot, &AfterState); }
++		if (name == "undoLoad") { g_statePending = true; SaveState::UndoLoad(prefix, &AfterState); }
+ 		if (name == "undoSave") SaveState::UndoLastSave(prefix);
+ 	}
+ 	Snapshot();
+@@ -156,6 +209,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE void PPSSPP_PanelCommand(const char *name, int v
+ 	System_RunOnMainThread([command = std::string(name), value] { Run(command, value); });
+ }
+ 
++// What Escape would reach: 0 a native screen, 1 the game, 2 a game that is still booting.
++extern "C" EMSCRIPTEN_KEEPALIVE int PPSSPP_PanelScreen() {
++	return g_screen;
++}
++
+ // Browser thread only: the copy stays valid until the next call.
+ extern "C" EMSCRIPTEN_KEEPALIVE const char *PPSSPP_PanelState() {
+ 	static std::string copy;
+diff --git a/UI/EmuScreen.cpp b/UI/EmuScreen.cpp
+index b294842..31d9317 100644
+--- a/UI/EmuScreen.cpp
++++ b/UI/EmuScreen.cpp
+@@ -1606,7 +1606,18 @@ void EmuScreen::HandleFlip() {
+ #endif
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++bool WasmPanelHoldsGame();
++bool WasmPanelStatePending();
++#else
++static bool WasmPanelHoldsGame() { return false; }
++static bool WasmPanelStatePending() { return false; }
++#endif
++
+ bool EmuScreen::ShouldRunEmulation(ScreenRenderMode mode) const {
++	if (WasmPanelHoldsGame()) {
++		return false;
++	}
+ 	if (!(mode & ScreenRenderMode::TOP) && !ShouldRunBehind() && strcmp(screenManager()->topScreen()->tag(), "DevMenu") != 0) {
+ 		return false;
+ 	}
+@@ -1619,6 +1630,9 @@ ScreenRenderFlags EmuScreen::PreRender(ScreenRenderMode mode) {
+ 
+ 	using namespace Draw;
+ 	skipBufferEffects_ = g_Config.bSkipBufferEffects;
++	if (WasmPanelHoldsGame() && WasmPanelStatePending()) {
++		SaveState::Process();
++	}
+ 	if (!skipBufferEffects_ && PSP_IsInited()) {
+ 		if (ShouldRunEmulation(mode)) {
+ 			// We need to run emulation here, and perform all the normal render passes.
+@@ -1658,13 +1672,15 @@ ScreenRenderFlags EmuScreen::render(ScreenRenderMode mode) {
+ 	// We might have a bad viewport after RunEmulation, reset.
+ 	Viewport viewport{0.0f, 0.0f, (float)g_display.pixel_xres, (float)g_display.pixel_yres, 0.0f, 1.0f};
+ 
+-	if (!skipBufferEffects_ && !ShouldRunEmulation(mode)) {
++	if ((!skipBufferEffects_ || WasmPanelHoldsGame()) && !ShouldRunEmulation(mode)) {
+ 		if (gpu) {
+ 			gpu->CopyDisplayToOutput(displayLayoutConfig);
+ 		}
+ 		draw->SetViewport(viewport);
+ 		draw->SetScissorRect(0, 0, g_display.pixel_xres, g_display.pixel_yres);
+-		darken();
++		if (!(mode & ScreenRenderMode::TOP)) {
++			darken();
++		}
+ 		return screenRenderFlags;
+ 	}
+ 
+diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
+index 823c17a..98d7613 100644
+--- a/UI/NativeApp.cpp
++++ b/UI/NativeApp.cpp
+@@ -992,6 +992,10 @@ void CallbackPostRender(UIContext *dc, void *userdata) {
+ 
+ static void SendMouseDeltaAxis();
+ 
++#if defined(__EMSCRIPTEN__)
++void WasmPanelSetScreen(int screen);
++#endif
++
+ void NativeFrame(GraphicsContext *graphicsContext) {
+ 	PROFILE_END_FRAME();
+ 
+@@ -1087,6 +1091,11 @@ void NativeFrame(GraphicsContext *graphicsContext) {
+ 		}
+ 	}
+ 
++#if defined(__EMSCRIPTEN__)
++	const Screen *top = g_screenManager->topScreen();
++	WasmPanelSetScreen(!top || strcmp(top->tag(), "Emu") ? 0 : PSP_IsInited() ? 1 : 2);
++#endif
++
+ 	g_requestManager.ProcessRequests();
+ 
+ 	g_breakpoints.Frame();

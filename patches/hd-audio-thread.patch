@@ -1,0 +1,114 @@
+--- a/Core/HW/GranularMixer.cpp
++++ b/Core/HW/GranularMixer.cpp
+@@ -96 +96 @@ void GranularMixer::Mix(s16 *samples, u32 num_samples, int outSampleRate, float
+-	const double trim = EM_ASM_DOUBLE({
++	const double trim = drain_ >= 0.0 ? drain_ : EM_ASM_DOUBLE({
+@@ -135 +135 @@ void GranularMixer::Mix(s16 *samples, u32 num_samples, int outSampleRate, float
+-	EM_ASM({
++	if (drain_ < 0.0) EM_ASM({
+--- a/Core/HW/GranularMixer.h
++++ b/Core/HW/GranularMixer.h
+@@ -56,0 +57,5 @@ public:
++	int Underruns() const { return underruns_; }
++	int Overruns() const { return overruns_; }
++	// Playback speed-up, 0 to 0.005. Negative: ask the page (main thread supply).
++	// Call from the thread that calls Mix.
++	void SetDrain(double drain) { drain_ = drain; }
+@@ -110,0 +116 @@ private:
++	double drain_ = -1.0;
+--- a/SDL/SDLMain.cpp
++++ b/SDL/SDLMain.cpp
+@@ -30,0 +31 @@ SDLJoystick *joystick = NULL;
++#include <emscripten/threading.h>
+@@ -267,0 +269,91 @@ void sdl_mixaudio_callback(void *userdata, Uint8 *stream, int len) {
++#ifdef __EMSCRIPTEN__
++// Audio supply that keeps running while the browser main thread is busy with
++// GL work. The AudioWorklet reads this ring straight from wasm memory.
++// The page reads the layout too: makeScriptProcessorShim in ppsspp-runtime.js.
++static constexpr int HD_RING_FRAMES = 32768;
++struct HdAudioRing {
++	std::atomic<int> write, read, played, dropped, starved;  // shared with the worklet
++	std::atomic<int> blocks, deferred, trimPpm, mixerUs, ringUs, mixerUnderruns, mixerOverruns, peak, session;
++	int reserved[2];
++	float data[HD_RING_FRAMES * 2];
++};
++static_assert(offsetof(HdAudioRing, data) == 64);
++alignas(64) static HdAudioRing hdRing;
++static std::atomic<bool> hdAudioRun{false};
++static std::thread hdAudioThread;
++
++static void HdAudioSupply(int block, int rate) {
++	SetCurrentThreadName("HdAudio");
++	hdRing.session++;  // tells the page it is up, and retires the worklet of a closed device
++	std::vector<float> out(block * 2);
++	const double lookahead = std::max(rate * 0.100, block * 2.0);
++	// One SDL block plus 32 ms stays in the mixer, the ring covers scheduling.
++	const double reserve = block + rate * 0.032;
++	const double floor = std::max(reserve, rate * 0.055) - lookahead;
++	double extra = 0.0, trim = 0.0;
++	while (hdAudioRun) {
++		const int r = hdRing.read;
++		const int w = hdRing.write;
++		const int used = (w - r + HD_RING_FRAMES) % HD_RING_FRAMES;
++		const bool smooth = g_Config.iAudioPlaybackMode == (int)AudioSyncMode::GRANULAR;
++		const double queued = g_granular.QueuedFrames() * (double)rate / 44100.0;
++		const bool full = used + block > lookahead + extra;
++		// Wait for a whole mixer block while the ring still has time to spare.
++		const bool wait = !full && smooth && used > rate * 0.010 && queued < block + rate * 0.010;
++		if (wait)
++			hdRing.deferred++;
++		if (full || wait) {
++			// The worklet wakes this as it reads. The timeout covers a suspended context.
++			emscripten_futex_wait(&hdRing.read, r, 10.0);
++			continue;
++		}
++		if (smooth) {
++			const double excess = (queued + used - reserve) / rate - 0.030;
++			const double desired = std::clamp(excess / 4.0, 0.0, 0.005);
++			g_granular.SetDrain(trim);
++			trim = queued < block + rate * 0.006 ? 0.0 : trim + (desired - trim) * std::min(1.0, block * 2.0 / rate);
++			extra = std::clamp(extra + std::clamp((queued - reserve) / 8.0, -block / 8.0, block / 8.0), floor, rate * 0.080);
++		} else {
++			trim = extra = 0.0;
++		}
++		sdl_mixaudio_callback(nullptr, (Uint8 *)out.data(), (int)(out.size() * sizeof(float)));
++		float peak = 0.0f;
++		for (int i = 0; i < block; i++) {
++			const int at = (w + i) % HD_RING_FRAMES * 2;
++			hdRing.data[at] = out[i * 2];
++			hdRing.data[at + 1] = out[i * 2 + 1];
++			peak = std::max(peak, std::abs(out[i * 2]));
++		}
++		hdRing.write = (w + block) % HD_RING_FRAMES;
++		hdRing.trimPpm = (int)(trim * 1e6);
++		hdRing.mixerUs = smooth ? (int)(queued * 1e6 / rate) : -1;
++		hdRing.ringUs = (int)(used * 1e6 / rate);
++		hdRing.mixerUnderruns = g_granular.Underruns();
++		hdRing.mixerOverruns = g_granular.Overruns();
++		hdRing.peak = (int)(peak * 32767.0f);
++		hdRing.blocks++;
++	}
++	g_granular.SetDrain(-1.0);
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE void *hdAudioRing() {
++	return &hdRing;
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE void hdAudioStop() {
++	hdAudioRun = false;
++	if (hdAudioThread.joinable())
++		hdAudioThread.join();
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE void hdAudioStart(int block, int rate) {
++	hdAudioStop();
++	// Lead with silence so the first blocks are not late.
++	std::fill(std::begin(hdRing.data), std::end(hdRing.data), 0.0f);
++	hdRing.read = 0;
++	hdRing.write = std::min(2 * block, HD_RING_FRAMES / 2);
++	hdAudioRun = true;
++	hdAudioThread = std::thread(&HdAudioSupply, block, rate);
++}
++#endif
++

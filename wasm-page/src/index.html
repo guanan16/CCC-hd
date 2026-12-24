@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PPSSPP Web</title>
+  <style>
+    /* Fate/EXTRA CCC on its own, see ccc-app.js. Black from the first frame until the game is in view. */
+    html.ccc-app, html.ccc-app body { background: #000; }
+    html.ccc-app::before { content: ""; position: fixed; inset: 0; z-index: 99999; background: #000; opacity: 0; pointer-events: none; transition: opacity .5s ease; }
+    html.ccc-app::after { content: ""; position: fixed; left: 50%; bottom: 12vh; z-index: 100000; width: 160px; height: 1px; margin-left: -80px; opacity: 0; pointer-events: none;
+      background: linear-gradient(90deg, transparent, #ff9fd2, transparent) 0 0 / 80px 1px no-repeat #ffffff1f; transition: opacity .4s ease; animation: ccc-loading 1.6s ease-in-out infinite alternate paused; }
+    html.ccc-cover::before { opacity: 1; pointer-events: auto; cursor: none; transition-duration: .2s; }
+    html.ccc-cover::after { opacity: 1; animation-play-state: running; transition-delay: .7s; }
+    @keyframes ccc-loading { from { background-position: -20px 0; } to { background-position: 100px 0; } }
+    html.ccc-app :is(header, #loadOverlay, #stageMini, #fpsBadge, #fullscreenHint, .fullscreen-toolbar, #sidePanel) { display: none !important; }
+    html.ccc-app body.immersive-fullscreen app-root { z-index: 0; }
+    html.ccc-app .stage { background: #000; padding: 0; }
+    html.ccc-app body.fs-cursor-hidden:not(:has(#imagePanel:not([hidden]), .console-dialog)), html.ccc-app body.fs-cursor-hidden:not(:has(#imagePanel:not([hidden]), .console-dialog)) * { cursor: none !important; }
+  </style>
+  <script>
+    (() => {
+      const mode = new URLSearchParams(location.search).get("ccc");
+      if (!["quick", "normal", "dev"].includes(mode)) return;
+      window.CCC_APP = { mode, immersive: mode !== "dev" };
+      // The launcher reads the title, and the emulator core writes its own name there. Only ccc-app.js may.
+      const native = Object.getOwnPropertyDescriptor(Document.prototype, "title");
+      window.CCC_APP.title = text => native.set.call(document, text);
+      Object.defineProperty(document, "title", { get: () => native.get.call(document), set() {} });
+      window.CCC_APP.title("Fate/EXTRA CCC · 載入中");
+      if (window.CCC_APP.immersive) document.documentElement.classList.add("ccc-app", "ccc-cover");
+    })();
+  </script>
+  <base href="/">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
+
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#18191c">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PPSSPP">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="icon" type="image/svg+xml" href="icons/icon-512.svg">
+</head>
+<body>
+  <app-root></app-root>
+</body>
+</html>

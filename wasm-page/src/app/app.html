@@ -1,0 +1,559 @@
+
+  <header>
+    <span class="logo">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-name">PPSSPP <small>WEB</small></span>
+    </span>
+
+    <div class="hbar-end">
+      <button id="demoActivityBtn" type="button" class="demo-activity" aria-controls="demoTransfer" hidden><i data-lucide="download"></i><span id="demoActivityText">下載</span></button>
+      <span id="gamepadBadge" class="badge" title="手把"><i data-lucide="gamepad-2"></i> 未連接手把</span>
+      <span id="gpuBadge"     class="badge" title="GPU"><i data-lucide="monitor"></i> 偵測中…</span>
+      <span id="driveBadge"   class="badge drive-badge" title="Google 雲端硬碟" role="button" tabindex="0" style="display:none">
+        <i data-lucide="cloud"></i> <span id="driveBadgeText">雲端硬碟</span>
+      </span>
+      <a class="top-official-link" data-dev href="https://www.ppsspp.org/" target="_blank" rel="noopener" title="PPSSPP 官方網站">
+        <span>PPSSPP.org</span><i data-lucide="external-link"></i>
+      </a>
+      <button id="fullscreenBtn" type="button" class="fullscreen-button" aria-label="全螢幕" title="全螢幕" aria-pressed="false"><i data-lucide="maximize"></i><span>全螢幕</span></button>
+      <button id="panelToggleBtn" class="panel-btn" title="選單" aria-label="選單" aria-controls="sidePanel" aria-expanded="false"><i data-lucide="gamepad-2"></i><span class="btn-lbl">選單</span></button>
+    </div>
+  </header>
+
+  <div class="body-main">
+    <button id="fsMenuBackdrop" class="fullscreen-menu-backdrop" type="button" aria-label="關閉選單" tabindex="-1" hidden></button>
+    <div class="fullscreen-toolbar">
+      <button id="fsMenuToggle" type="button" aria-label="選單" aria-controls="fsMenuActions" aria-expanded="false" title="選單"><span aria-hidden="true">···</span></button>
+      <button id="fsExitBtn" type="button" aria-label="離開全螢幕" title="離開全螢幕"><i data-lucide="minimize"></i></button>
+      <div id="fsMenuActions" class="fullscreen-actions" role="group" aria-label="遊戲控制" hidden>
+        <button id="fsPanelBtn" type="button" aria-controls="sidePanel" aria-expanded="false"><i data-lucide="gamepad-2"></i> 選單</button>
+      </div>
+    </div>
+    <section class="stage">
+      <canvas id="canvas" width="1280" height="720" tabindex="0"></canvas>
+      <div id="fullscreenHint" role="status"></div>
+      <div id="loadOverlay" role="status">
+        <div id="launchArtwork" class="launch-artwork" hidden><img id="launchArtworkImage" alt=""></div>
+        <div id="launchTitle" class="launch-title">PPSSPP</div>
+        <div class="spinner"></div>
+        <div class="load-label" id="loadLabel">準備中…</div>
+        <div class="progress-wrap"><div id="progressBar"></div></div>
+      </div>
+      <div id="runtimeRecovery" class="runtime-recovery" role="alert" hidden>
+        <strong>模擬器停止了</strong>
+        <p id="runtimeFailureMessage"></p>
+        <p>遊戲和存檔都還在。如果是改了畫面設定才發生，先重設設定再重新載入。</p>
+        <div class="recovery-actions">
+          <button id="recoveryReportBtn" type="button">匯出報告</button>
+          <button id="recoverySettingsBtn" type="button">重設設定</button>
+          <button id="recoveryReloadBtn" type="button" class="primary">重新載入</button>
+        </div>
+      </div>
+      <div id="fpsBadge" title="瀏覽器更新率，不是遊戲幀率">瀏覽器 0 Hz</div>
+      <div id="stageMini">
+        <span class="stage-dot" id="stageDot"></span>
+        <span id="stageMiniText">就緒</span>
+      </div>
+    </section>
+
+    <!-- Shared player -->
+    <section id="sharedPlayer" class="shared-player" aria-label="遠端遊戲" hidden>
+      <div class="shared-player-toolbar">
+        <button id="sharedBack" type="button" aria-label="回到共享遊戲">‹ <span>共享遊戲</span></button>
+        <div class="shared-player-title"><strong id="sharedPlayerTitle">共享遊戲</strong><span id="sharedControlStatus" role="status">觀看中，由主持人操作</span></div>
+        <div class="shared-player-actions"><button id="sharedPlay" type="button" aria-label="開啟聲音">聲音關閉</button><button id="sharedTouchToggle" type="button" aria-pressed="false">觸控按鍵</button><button id="sharedFullscreen" type="button" aria-label="全螢幕">全螢幕</button><button id="sharedLeave" type="button">離開</button></div>
+      </div>
+      <div class="shared-video-frame" id="sharedVideoSurface">
+        <video id="sharedVideo" autoplay muted playsinline tabindex="0" aria-label="遠端遊戲畫面"></video>
+        <button id="sharedHud" class="shared-hud-toggle" type="button" aria-label="顯示控制列" aria-expanded="false" hidden>···</button>
+        <p id="sharedPlayerStatus" class="shared-player-status" role="status">連線中…</p>
+        <div id="sharedTouchControls" class="shared-touch-controls" aria-label="PSP 觸控按鍵" hidden>
+          <div class="shared-touch-shoulders"><button data-shared-key="KeyQ" aria-label="L 鍵">L</button><button data-shared-key="KeyW" aria-label="R 鍵">R</button></div>
+          <div class="shared-touch-left"><div class="shared-dpad"><button class="pad-up" data-shared-key="ArrowUp" aria-label="上">▲</button><button class="pad-left" data-shared-key="ArrowLeft" aria-label="左">◀</button><button class="pad-right" data-shared-key="ArrowRight" aria-label="右">▶</button><button class="pad-down" data-shared-key="ArrowDown" aria-label="下">▼</button></div><div id="sharedAnalog" class="shared-analog" role="group" aria-label="類比搖桿"><span></span></div></div>
+          <div class="shared-face-buttons"><button class="face-top" data-shared-key="KeyS" aria-label="三角">△</button><button class="face-left" data-shared-key="KeyA" aria-label="方塊">□</button><button class="face-right" data-shared-key="KeyX" aria-label="圓圈">○</button><button class="face-bottom" data-shared-key="KeyZ" aria-label="叉">×</button></div>
+          <div class="shared-touch-system"><button data-shared-key="Enter">SELECT</button><button data-shared-key="Space">START</button></div>
+        </div>
+      </div>
+      <div class="shared-player-footer"><span id="sharedPlayerHint">即時串流</span><button id="sharedPlayerDetails" type="button" aria-expanded="false">連線資訊</button><p id="sharedPlayerDiagnostic" hidden></p></div>
+    </section>
+    <!-- End shared player -->
+
+    <section id="sidePanel" class="console-dashboard" aria-label="主選單">
+      <div class="console-atmosphere" aria-hidden="true">
+        <canvas class="scene-light"></canvas>
+        <canvas class="scene-main"></canvas>
+      </div>
+      <div class="status-bar"><span class="status-dot" id="statusDot"></span><span id="statusText" role="status">就緒</span><button id="dashboardFullscreenBtn" type="button" class="fullscreen-button" aria-label="離開全螢幕"><i data-lucide="minimize"></i><span>離開全螢幕</span></button></div>
+
+      <nav class="tabs" aria-label="分頁">
+        <button type="button" class="tab active" data-tab="library" aria-current="page"><i data-lucide="gamepad-2"></i> 遊戲庫</button>
+        <button type="button" class="tab"        data-tab="saves"><i data-lucide="save"></i> 存檔</button>
+        <button type="button" class="tab" data-tab="network" data-dev><i data-lucide="radio-tower"></i> 網路</button>
+        <button type="button" class="tab" data-tab="shared" data-dev><i data-lucide="monitor"></i> 共享遊戲</button>
+        <button type="button" class="tab" data-tab="server" data-dev><i data-lucide="server"></i> 伺服器</button>
+        <button type="button" class="tab" data-tab="drive" data-dev><i data-lucide="cloud"></i> 雲端硬碟</button>
+        <button type="button" class="tab" data-tab="storage" data-dev><i data-lucide="hard-drive"></i> 儲存空間</button>
+        <button type="button" class="tab" data-tab="achievements" data-dev><i data-lucide="award"></i> 成就</button>
+        <button type="button" class="tab" data-tab="info" data-dev><i data-lucide="settings"></i> 系統</button>
+        <button type="button" class="tab" data-tab="log" data-dev><i data-lucide="terminal"></i> 記錄</button>
+        <button type="button" class="tab"        data-tab="about"><i data-lucide="info"></i> 關於</button>
+      </nav>
+
+      <section id="sessionDock" class="session-dock" aria-label="目前的遊戲" hidden>
+        <div class="session-banner">
+          <span class="session-icon" aria-hidden="true"><canvas id="sessionPreview" width="320" height="180" hidden></canvas><img id="sessionArtwork" alt="" hidden><span id="sessionPreviewFallback"><i data-lucide="gamepad-2"></i></span></span>
+          <div class="session-copy"><strong id="sessionTitle">PPSSPP</strong><span id="sessionState" class="session-state">執行中</span></div>
+          <button id="resumeSessionBtn" type="button" aria-labelledby="sessionActionLabel sessionTitle" aria-describedby="sessionState sessionDetail"><i data-lucide="play"></i><span id="sessionActionLabel">回到遊戲</span></button>
+          <span id="sessionDetail" class="sr-only">回到遊戲。</span>
+        </div>
+      </section>
+
+      <div class="tab-panel active" id="tabLibrary">
+        <div id="libraryPanel" class="collection-panel">
+          <section id="isolationRecovery" class="isolation-recovery" role="alert" aria-labelledby="isolationRecoveryTitle" hidden>
+            <h2 id="isolationRecoveryTitle">瀏覽器還沒準備好</h2>
+            <p id="isolationRecoveryMessage"></p>
+            <div class="action-row"><button id="isolationRepairBtn" type="button" class="primary">修復</button><a id="isolationOpenTab" class="btn" target="_blank" rel="noopener noreferrer">在新分頁開啟</a></div>
+            <p class="field-help">遊戲和存檔會保留。</p>
+          </section>
+          <section id="easyImport" class="easy-import" aria-label="匯入">
+            <div class="ei-drop">
+              <strong>把遊戲、材質包、存檔一起拖進來</strong>
+              <div class="ei-actions">
+                <label class="btn primary" id="libraryImportLabel">選擇檔案<input id="libraryImportFile" type="file" multiple></label>
+                <label class="btn">選擇資料夾<input id="libraryImportFolder" type="file" webkitdirectory multiple></label>
+              </div>
+            </div>
+            <div class="ei-work" role="status" aria-live="polite"></div>
+          </section>
+          <div class="collection-heading">
+            <div><h1>遊戲庫</h1><p id="libraryCount">0 款遊戲</p></div>
+          </div>
+          <div class="collection-toolbar">
+            <label class="search-field"><i data-lucide="search"></i><span class="sr-only">搜尋遊戲</span><input id="librarySearch" type="search" placeholder="搜尋遊戲" autocomplete="off"></label>
+            <label class="sort-field"><span class="sr-only">排序</span><select id="librarySort"><option value="title">名稱 A–Z</option><option value="title-desc">名稱 Z–A</option><option value="size">檔案大小</option></select></label>
+            <details class="collection-tools"><summary>更多</summary><div class="tools-content">
+              <div class="action-row"><button id="startBtn" type="button"><i data-lucide="play"></i> 只開模擬器</button><button id="refreshLibraryBtn" type="button"><i data-lucide="refresh-cw"></i> 重新整理</button></div>
+              <form id="libraryUrlForm"><label for="libraryUrlInput">從網址下載遊戲</label><div class="field-action"><input id="libraryUrlInput" type="url" placeholder="https://example.org/game.iso" required autocomplete="off" spellcheck="false"><button id="libraryDownloadUrlBtn" type="submit">下載</button></div></form>
+              <p id="libraryPreloadCount" class="field-help">預先載入 0 款</p>
+            </div></details>
+          </div>
+          <div id="libraryEmpty" class="collection-empty" role="status">還沒有遊戲。</div>
+          <nav id="libraryPagination" class="collection-pagination demo-pagination" aria-label="遊戲庫頁數" hidden><button id="libraryPrevBtn" type="button" aria-label="上一頁" aria-controls="libraryGrid"><kbd>L3</kbd> 上一頁</button><span id="libraryPageLabel" role="status" aria-live="polite"></span><button id="libraryNextBtn" type="button" aria-label="下一頁" aria-controls="libraryGrid">下一頁 <kbd>R3</kbd></button></nav>
+          <div id="libraryGrid" class="collection-grid" aria-label="遊戲" style="display:none"></div>
+          <div id="librarySelection" class="collection-selection" aria-live="polite"></div>
+          <section id="demoSection" class="demo-section" data-dev aria-labelledby="demoHeading">
+            <div class="demo-heading">
+              <div class="demo-heading-copy"><h2 id="demoHeading">PSP 試玩版</h2></div>
+              <button id="demoLoadBtn" type="button" class="demo-refresh" aria-label="瀏覽試玩版" title="瀏覽試玩版"><i data-lucide="refresh-cw"></i><span>瀏覽試玩版</span></button>
+            </div>
+            <details id="demoTransfer" class="demo-transfer" hidden>
+              <summary id="demoTransferSummary" aria-controls="demoTransferDetails"><span id="demoTransferIcon" class="demo-transfer-icon" aria-hidden="true"></span><span class="demo-transfer-copy"><strong id="demoTransferTitle"></strong><span id="demoTransferPhase">下載中</span></span><span id="demoTransferPercent" class="demo-percent"></span><button id="demoDismissBtn" type="button" class="icon-btn" aria-label="關閉" hidden><i data-lucide="x"></i></button><progress id="demoProgress" max="100" aria-label="安裝進度"></progress></summary>
+              <div id="demoTransferDetails" class="demo-transfer-details"><p id="demoTransferDetail"></p><div class="demo-transfer-actions"><button id="demoBrowseBtn" type="button">收起</button><button id="demoCancelBtn" type="button">取消</button><button id="demoRetryBtn" type="button" hidden>重試</button><button id="demoOpenBtn" type="button" hidden><i data-lucide="play"></i> 開啟試玩版</button><a id="demoTransferZip" class="btn" target="_blank" rel="noopener noreferrer" hidden>下載 ZIP</a></div></div>
+            </details>
+            <div class="demo-browser-toolbar">
+              <div class="demo-views" role="group" aria-label="試玩版清單"><button id="demoAllBtn" type="button" aria-pressed="true">全部 <span id="demoTotalCount">—</span></button><button id="demoInstalledBtn" type="button" aria-pressed="false">已安裝 <span id="demoInstalledCount">0</span></button></div>
+              <label class="search-field"><i data-lucide="search"></i><span class="sr-only">搜尋試玩版</span><input id="demoSearch" type="search" placeholder="搜尋試玩版" autocomplete="off"></label>
+              <label class="demo-select"><span>地區</span><select id="demoRegion"><option value="">所有地區</option><option value="EU">歐洲</option><option value="US">美國</option><option value="JP">日本</option><option value="KR">韓國</option></select></label>
+              <label class="demo-select"><span>排序</span><select id="demoSort"><option value="title">名稱 A–Z</option><option value="title-desc">名稱 Z–A</option><option value="size">檔案小的在前</option></select></label>
+            </div>
+            <div class="demo-results-heading"><p id="demoStatus" role="status" aria-live="polite"></p><button id="demoResetBtn" type="button" class="demo-text-button" hidden>清除篩選</button></div>
+            <div id="demoEmpty" class="demo-empty"><i data-lucide="gamepad-2"></i><h3 id="demoEmptyTitle">PSP 試玩版</h3><p id="demoEmptyDetail">按「瀏覽試玩版」載入清單。</p></div>
+            <nav id="demoPagination" class="collection-pagination demo-pagination" aria-label="試玩版頁數" hidden><button id="demoPrevBtn" type="button" aria-controls="demoGrid"><kbd>L3</kbd> 上一頁</button><span id="demoPageLabel" role="status" aria-live="polite"></span><button id="demoNextBtn" type="button" aria-controls="demoGrid">下一頁 <kbd>R3</kbd></button></nav>
+            <div id="demoGrid" class="demo-grid" aria-label="PSP 試玩版"></div>
+            <p class="demo-source">清單來源：<a href="https://playdreamcreate.com/" target="_blank" rel="noopener noreferrer">PlayDreamCreate <i data-lucide="external-link"></i></a></p>
+            <p id="demoFallback" class="field-help" hidden>先下載 ZIP，再把檔案拖進來匯入。</p>
+          </section>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tabSaves">
+        <div id="savesPanel" class="collection-panel">
+          <div class="collection-heading"><div><h1>存檔</h1><p id="savesStats"></p></div>
+            <label class="btn primary" id="importSaveSlotLabel"><i data-lucide="upload"></i> 匯入存檔<input id="importSaveSlotFile" type="file" accept=".ppsspp,.json"></label>
+          </div>
+          <div class="collection-toolbar">
+            <label class="search-field"><i data-lucide="search"></i><span class="sr-only">搜尋存檔</span><input id="savesSearch" type="search" placeholder="搜尋存檔" autocomplete="off"></label>
+            <details class="collection-tools"><summary>更多</summary><div class="tools-content action-stack">
+              <button id="refreshSavesBtn" type="button"><i data-lucide="refresh-cw"></i> 重新整理</button>
+              <button id="exportAllSavesBtn" type="button"><i data-lucide="download"></i> 匯出備份</button>
+              <label class="btn">匯入 PSP 存檔資料夾<input id="nativeSaveFolderInput" type="file" webkitdirectory multiple aria-label="匯入 PSP 存檔資料夾"></label>
+              <button id="deleteAllSavesBtn" type="button" class="danger">刪除所有存檔</button>
+            </div></details>
+          </div>
+          <div id="savesEmpty" class="collection-empty" role="status">還沒有存檔。</div>
+          <div id="savesList" class="collection-grid" aria-label="有存檔的遊戲" style="display:none"></div>
+          <div id="savesSelection" class="collection-selection" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tabNetwork">
+        <div id="networkPanel" class="settings-panel">
+          <div class="section-heading"><h1>多人連線</h1></div>
+          <section class="network-status" id="networkStatus" data-tone="neutral" role="status" aria-live="polite" aria-atomic="true">
+            <div class="network-status-heading"><span class="network-led" aria-hidden="true"></span><strong id="networkStatusTitle">未連線</strong></div>
+            <p id="networkStatusDetail">啟用後即可檢查連線。</p>
+            <div class="network-session" id="networkSessionState">沒有進行中的遊戲</div>
+          </section>
+          <form id="networkSettingsForm" class="network-config">
+            <label class="network-toggle">
+              <input type="checkbox" id="networkEnableToggle">
+              <span>啟用多人連線</span>
+            </label>
+            <label class="network-field">中繼伺服器位址
+              <input id="networkServerInput" type="url" spellcheck="false" autocomplete="off" placeholder="wss://relay.example.org/adhoc">
+            </label>
+            <label class="network-field">房間
+              <input id="networkRoomInput" type="text" maxlength="32" placeholder="public">
+              <small>房間和遊戲版本要和朋友相同。</small>
+            </label>
+            <label class="network-field"><span>連線金鑰 <small class="network-optional">（選填）</small></span>
+              <input id="networkSessionKeyInput" type="password" maxlength="256" autocomplete="off" placeholder="受保護的伺服器才需要">
+            </label>
+            <div class="network-actions">
+              <button id="networkSaveBtn" type="submit" class="primary"><i data-lucide="save"></i> 儲存設定</button>
+              <button id="networkTestBtn" type="button"><i data-lucide="activity"></i> 檢查連線</button>
+            </div>
+            <div id="networkActivity" class="network-activity" role="status">請在啟動遊戲前儲存，再從遊戲的多人選單開房或加入。</div>
+            <details class="network-advanced">
+              <summary>玩家身分與連線</summary>
+              <label class="network-field">連線方式
+                <select id="networkTransportInput">
+                  <option value="hybrid">自動，可直連時直連</option>
+                  <option value="websocket">只用中繼</option>
+                </select>
+              </label>
+              <label class="network-field">暱稱
+                <input id="networkNickInput" type="text" maxlength="16" spellcheck="false" autocomplete="off" placeholder="暱稱">
+              </label>
+              <label class="network-field">MAC 位址
+                <input id="networkMacInput" type="text" spellcheck="false" autocomplete="off" placeholder="自動分配">
+                <small>每位玩家必須不同，通常不用改。</small>
+              </label>
+              <div class="network-actions">
+                <button type="button" id="networkDisconnectBtn" disabled>中斷連線</button>
+                <button type="button" id="networkReconnectBtn" disabled>重新連線</button>
+              </div>
+            </details>
+          </form>
+          <details id="networkInvitePanel">
+            <summary>邀請朋友</summary>
+            <p>分享伺服器和房間，朋友保留自己的暱稱和 MAC。</p>
+            <label><input id="networkInviteIncludeKey" type="checkbox"> 附上我的連線金鑰（對方會以我的身分連線）</label>
+            <button id="networkInviteCreateBtn">產生邀請 QR 碼</button>
+            <canvas id="networkInviteQr" hidden aria-label="邀請 QR 碼"></canvas>
+            <textarea id="networkInviteLink" rows="3" readonly hidden aria-label="邀請連結"></textarea>
+            <button id="networkInviteCopyBtn" hidden>複製邀請</button>
+            <p>要分別管理權限，請向伺服器管理員索取各自的金鑰。</p>
+            <form id="networkInviteImportForm"><label for="networkInviteImportInput">邀請連結</label><div class="field-action"><input id="networkInviteImportInput" type="url" required autocomplete="off" placeholder="貼上邀請連結" aria-label="要匯入的邀請">
+            <button id="networkInviteImportBtn" type="submit">匯入</button></div></form>
+            <label>掃描 QR 圖片 <input id="networkInviteImageInput" type="file" accept="image/*" capture="environment"></label>
+            <button id="networkInviteScanBtn">用相機掃描</button>
+            <button id="networkInviteStopBtn" hidden>停止相機</button>
+            <video id="networkInviteVideo" hidden muted playsinline aria-label="QR 掃描預覽"></video>
+            <p id="networkInviteStatus" role="status"></p>
+          </details>
+          <details class="network-diagnostics"><summary>技術診斷</summary><pre id="networkDiagnostics" aria-live="polite">No game connection has been started.</pre></details>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tabShared">
+        <div class="shared-panel">
+          <div class="collection-heading"><div><span class="shared-eyebrow">一起玩</span><h1>共享遊戲</h1><p>和朋友玩同一個遊戲。</p></div><div class="shared-actions"><button id="sharedConnect" class="primary" type="button">連線</button><button id="sharedDisconnect" type="button" disabled>中斷連線</button></div></div>
+          <div class="shared-connection"><span class="shared-live-dot"></span><p id="sharedStatus" role="status" aria-live="polite">連線後會列出房間裡的遊戲。</p><button id="sharedResume" type="button" hidden>回到串流</button></div>
+          <section class="shared-discovery" aria-labelledby="sharedDiscoveryTitle"><div class="shared-section-heading"><h2 id="sharedDiscoveryTitle">房間裡的遊戲</h2><span>觀看或操作</span></div><div id="sharedList" class="shared-session-list" aria-live="polite">朋友的遊戲會出現在這裡。</div></section>
+          <details class="shared-host-card" open><summary><span><strong>分享我的遊戲</strong><small>從這台裝置串流到房間</small></span><span aria-hidden="true">＋</span></summary><div class="shared-host-body">
+            <div class="shared-host-fields"><label class="network-field"><span>名稱</span><input id="sharedTitle" maxlength="100" placeholder="目前的遊戲"></label><label class="network-field"><span>誰可以操作？</span><select id="sharedMode"><option value="watch">只能觀看</option><option value="play">可遠端操作</option></select></label></div>
+            <div class="shared-actions"><button id="sharedPublish" type="button" class="primary" disabled>開始分享</button><button id="sharedStop" type="button" disabled>停止或離開</button></div>
+            <p class="shared-help">選可遠端操作時，由您決定誰能操作。</p><div id="sharedMembers" aria-label="訪客"></div>
+          </div></details>
+          <details class="shared-technical"><summary>連線細節</summary><p id="sharedMediaStatus" role="status"></p><p>使用「網路」分頁的伺服器和房間，最多四位訪客。</p></details>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tabServer">
+        <div class="settings-panel account-panel">
+          <div class="section-heading">
+            <h1>伺服器帳號</h1>
+            <p class="account-intro">登入後可取回存檔，並安裝伺服器上的遊戲。</p>
+          </div>
+          <p id="accountIdentity">訪客，存檔在本機</p>
+          <form id="accountLoginForm" class="info-group account-login">
+            <div class="account-field">
+              <label for="accountName">使用者名稱</label>
+              <input id="accountName" autocomplete="username" maxlength="64" required>
+            </div>
+            <div class="account-field">
+              <label for="accountPassword">密碼</label>
+              <input id="accountPassword" type="password" autocomplete="current-password" maxlength="1024" required>
+            </div>
+            <button type="submit" class="primary account-submit">登入</button>
+            <p class="field-help">帳號由伺服器管理員建立。請在啟動模擬器前登入，訪客存檔會分開保留。</p>
+          </form>
+          <p id="accountStatus" class="account-status" role="status" aria-live="polite">需要自架並啟用帳號的伺服器。</p>
+          <div id="accountControls" hidden>
+            <div class="action-row">
+              <button id="accountSync" type="button">立即備份存檔</button>
+              <button id="accountRestore" type="button">還原伺服器存檔</button>
+              <button id="accountLogout" type="button">登出</button>
+            </div>
+            <p class="field-help">其他瀏覽器也更新過存檔時，備份會停止以保護兩邊。還原前請先到「存檔」匯出備份。</p>
+            <div class="section-heading"><h2>伺服器遊戲</h2><button id="accountRefresh" type="button">重新整理</button></div>
+            <p>安裝到本機後即可遊玩。</p>
+            <div id="accountGames"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tabDrive">
+        <div id="drivePanel" class="settings-panel">
+          <div class="section-heading"><h1>Google 雲端硬碟</h1></div>
+          <div class="info-group">
+            <h2>連線</h2>
+            <label for="googleClientIdInput">Google OAuth 用戶端 ID</label>
+            <form id="driveConfigForm" class="drive-config">
+              <input id="googleClientIdInput" type="password" spellcheck="false" autocomplete="off" placeholder="OAuth 網頁用戶端 ID">
+              <button type="button" id="toggleGoogleClientIdBtn" title="顯示用戶端 ID"><i data-lucide="eye"></i></button>
+              <button type="submit" id="saveGoogleClientIdBtn" title="儲存用戶端 ID"><i data-lucide="save"></i></button>
+            </form>
+            <div class="info-row"><span class="info-key">授權</span> <span class="info-val" id="iDriveAuth">未連線</span></div>
+            <div class="info-row"><span class="info-key">資料夾</span> <span class="info-val" id="iDriveFolder">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">遠端</span> <span class="info-val" id="iDriveRemote">&#8212;</span></div>
+          </div>
+          <div class="drive-actions">
+            <button id="driveConnectBtn"><i data-lucide="link-2"></i> 連接 Google</button>
+            <button id="driveDisconnectBtn"><i data-lucide="x"></i> 中斷連線</button>
+            <button id="driveRefreshBtn"><i data-lucide="refresh-cw"></i> 重新整理</button>
+            <button id="driveUploadSavesBtn"><i data-lucide="upload"></i> 上傳存檔</button>
+            <button id="driveRestoreSavesBtn"><i data-lucide="download"></i> 還原最新存檔</button>
+            <button id="driveUploadGamesBtn"><i data-lucide="upload"></i> 上傳遊戲庫</button>
+            <button id="driveDownloadGamesBtn"><i data-lucide="download"></i> 下載遠端遊戲</button>
+          </div>
+          <div class="drive-autosync-row">
+            <label class="drive-autosync-label">
+              <input type="checkbox" id="driveAutoSyncToggle">
+              <span>自動同步存檔</span>
+            </label>
+            <select id="driveAutoSyncInterval" title="同步間隔">
+              <option value="60">每 1 分鐘</option>
+              <option value="300" selected>每 5 分鐘</option>
+              <option value="600">每 10 分鐘</option>
+              <option value="1800">每 30 分鐘</option>
+              <option value="3600">每小時</option>
+            </select>
+            <span id="driveAutoSyncStatus" class="drive-autosync-status"></span>
+          </div>
+          <div class="drive-help">
+            用戶端 ID 需在 Google Cloud 登記本站網址。
+          </div>
+          <div id="driveActivity" class="drive-activity">閒置</div>
+          <div id="driveRemoteList"><span class="drive-empty">連接後會列出遠端存檔和遊戲。</span></div>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tabStorage">
+        <div id="storagePanel" class="settings-panel">
+          <div class="section-heading"><h1>儲存空間</h1></div>
+          <div class="info-group">
+            <h2>本機儲存</h2>
+            <div class="info-row"><span class="info-key">檔案數</span>  <span class="info-val" id="iStorageFiles">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">總大小</span>   <span class="info-val" id="iStorageSize">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">上次同步</span>    <span class="info-val" id="iLastSync">從未</span></div>
+            <div class="info-row"><span class="info-key">自動同步</span>    <span class="info-val good">每 30 秒</span></div>
+            <div class="info-row"><span class="info-key">儲存路徑</span> <span class="info-val path-val" id="iMemstickPath">&#8212;</span></div>
+          </div>
+          <section class="info-group">
+            <h2>材質替換</h2>
+            <label class="form-field" for="textureGameID">遊戲 ID<input id="textureGameID" type="text" placeholder="ULUS10567" maxlength="9" autocapitalize="characters" spellcheck="false"></label>
+            <p class="field-help">請輸入遊戲 ID。超過 512 MiB 的 ZIP 會保留原檔、按需讀取，須小於 2 GiB 且根目錄有 textures.ini。一般解壓匯入上限為 20,000 個檔案，合計 512 MiB。</p>
+            <div class="action-row">
+              <label class="btn">匯入材質 ZIP<input id="textureZipInput" type="file" accept=".zip"></label>
+              <label class="btn">匯入材質資料夾<input id="textureFolderInput" type="file" webkitdirectory multiple></label>
+            </div>
+            <p id="textureStatus" class="field-help" role="status" aria-live="polite">材質儲存在這個瀏覽器設定檔。匯入或移除後請重新啟動模擬器。</p>
+            <div id="texturePackList"></div>
+          </section>
+          <div class="storage-actions">
+            <button id="syncNowBtn"><i data-lucide="save"></i> 立即同步</button>
+            <button id="clearStorageBtn" class="danger"><i data-lucide="trash-2"></i> 清除所有資料</button>
+          </div>
+        </div>
+        <div class="panel-section-label">已儲存的檔案</div>
+        <div id="opfsFileList"><span class="empty-row">載入中…</span></div>
+      </div>
+
+      <div class="tab-panel" id="tabAchievements">
+        <div class="settings-panel">
+          <div class="section-heading"><h1>RetroAchievements</h1></div>
+          <p class="about-text">使用 RetroAchievements 帳號取得成就。</p>
+          <form id="achievementsSettings" class="info-group">
+            <label class="menu-motion-setting"><input id="achievementsEnabled" type="checkbox"> 啟用 RetroAchievements</label>
+            <label class="menu-motion-setting"><input id="achievementsHardcore" type="checkbox"> 硬派模式</label>
+            <label class="form-field" for="achievementsGateway">閘道網址（選填）<input id="achievementsGateway" type="url" placeholder="https://your-relay/api/retroachievements"></label>
+            <p class="field-help">使用本機伺服器時留空。登入資料會經由這個伺服器以 HTTPS 傳送。</p>
+            <button id="achievementsSave" type="submit">儲存設定</button>
+          </form>
+          <form id="achievementsLoginForm" class="info-group">
+            <div class="settings-fields">
+              <label class="form-field" for="achievementsUsername">使用者名稱<input id="achievementsUsername" autocomplete="username" maxlength="256" required></label>
+              <label class="form-field" for="achievementsPassword">密碼<input id="achievementsPassword" type="password" autocomplete="current-password" maxlength="1024" required></label>
+            </div>
+            <div class="action-row"><button id="achievementsLogin" type="submit" disabled>登入</button><button id="achievementsLogout" type="button" disabled>登出</button><a href="https://retroachievements.org/createaccount.php" target="_blank" rel="noopener noreferrer">建立帳號</a></div>
+            <p id="achievementsStatus" class="field-help" role="status" aria-live="polite"></p>
+            <p class="field-help">密碼只用於登入，瀏覽器只保存登入權杖。</p>
+            <p id="achievementsSessionHelp" class="field-help"></p>
+          </form>
+          <section class="info-group"><h2>目前的遊戲</h2><p id="achievementsGame" role="status"></p><ul id="achievementsList" class="achievement-list"></ul></section>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tabInfo">
+        <div id="infoPanel" class="settings-panel">
+          <div class="section-heading"><h1>設定</h1></div>
+          <section class="info-group"><h2>畫面與手把</h2>
+            <div class="settings-fields">
+              <label class="form-field" for="gamepadSelect">使用的手把<select id="gamepadSelect"><option value="-1">所有手把</option></select></label>
+              <label class="form-field" for="gpuSelect">顯示卡<select id="gpuSelect"><option value="high-performance">獨立顯示卡</option><option value="low-power">內建顯示卡</option><option value="default">自動</option></select></label>
+            </div>
+            <div class="action-row"><button id="configureControllerBtn" type="button">設定手把按鍵</button><button id="configurePageButtonsBtn" type="button">設定換頁按鍵</button><button id="resetControllerBtn" type="button">重設按鍵</button></div>
+            <label class="menu-motion-setting"><input id="menuMotionToggle" type="checkbox" checked> 背景動畫</label>
+            <p class="field-help">PS 鍵：短按開模擬器選單，長按或 L3 + R3 開主選單。</p>
+            <p id="controllerMappingStatus" class="field-help" role="status">標準按鍵配置。</p>
+            <p id="controllerInputDiagnostic" class="field-help">按手把按鍵測試輸入。</p>
+          </section>
+          <div class="info-group">
+            <h3>疑難排解</h3>
+            <p class="about-text">報告含瀏覽器、畫面與聲音設定和近期記錄，不會自動傳送。</p>
+            <div class="diagnostic-actions">
+              <button id="diagnosticReportBtn" type="button">匯出診斷報告</button>
+              <button id="resetEmulatorSettingsBtn" type="button">重設模擬器設定</button>
+            </div>
+            <p class="about-text">遊戲、存檔和手把設定會保留。</p>
+          </div>
+          <div class="info-group">
+            <h3>WebGL / GPU</h3>
+            <div class="info-row"><span class="info-key">算繪器</span>   <span class="info-val" id="iRenderer">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">廠商</span>     <span class="info-val" id="iVendor">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">版本</span>    <span class="info-val" id="iVersion">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">GLSL</span>       <span class="info-val" id="iGlsl">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">最大材質</span><span class="info-val" id="iMaxTex">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">最大各向異性</span>  <span class="info-val" id="iAniso">&#8212;</span></div>
+          </div>
+          <div class="info-group">
+            <h3>擴充功能</h3>
+            <div class="info-row"><span class="info-key">WebGL2</span>             <span class="info-val" id="iWebgl2">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">stencil_texturing</span>  <span class="info-val" id="iStencil">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">multi_draw</span>         <span class="info-val" id="iMultiDraw">&#8212;</span></div>
+          </div>
+          <div class="info-group">
+            <h3>環境</h3>
+            <div class="info-row"><span class="info-key">crossOriginIsolated</span><span class="info-val" id="iCOI">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">SharedArrayBuffer</span>  <span class="info-val" id="iSAB">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">處理器執行緒</span>     <span class="info-val" id="iHWC">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">SIMD128</span>            <span class="info-val" id="iSIMD">&#8212;</span></div>
+          </div>
+          <div class="info-group">
+            <h3>聲音</h3>
+            <div class="info-row"><span class="info-key">AudioContext</span> <span class="info-val" id="iACtx">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">取樣率</span>  <span class="info-val" id="iASR">&#8212;</span></div>
+            <div class="info-row"><span class="info-key">SDL 回呼</span><span class="info-val" id="iACB">0</span></div>
+            <div class="info-row"><span class="info-key">峰值</span>   <span class="info-val" id="iAPeak">0</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tabAbout">
+        <div id="aboutPanel" class="settings-panel">
+          <div class="about-hero">
+            <img class="about-mark" src="images/ppsspp-icon.png" alt="PPSSPP" width="40" height="40">
+            <div>
+              <div class="about-title">PPSSPP Web</div>
+              <div class="about-subtitle">非官方的 PPSSPP 網頁版</div>
+            </div>
+          </div>
+
+          <div class="info-group">
+            <h3>模擬器核心</h3>
+            <div class="about-text">
+              核心來自 root-hunter 維護的 <a href="https://github.com/root-hunter/ppsspp-wasm" target="_blank" rel="noopener">ppsspp-wasm</a>。
+            </div>
+            <div class="about-links">
+              <a href="https://github.com/root-hunter/ppsspp-wasm" target="_blank" rel="noopener">核心原始碼</a>
+              <a href="https://github.com/root-hunter" target="_blank" rel="noopener">維護者</a>
+            </div>
+          </div>
+
+          <div class="info-group">
+            <h3>網頁介面</h3>
+            <div class="about-text">
+              以 root-hunter 的 PPSSPP Web 為基礎，加上高清材質、畫質面板和一鍵匯入。
+            </div>
+            <div class="about-links">
+              <a href="https://root-hunter.github.io/ppsspp-web/" target="_blank" rel="noopener">上游網頁版</a>
+              <a href="https://www.ppsspp.org/legacybuilds/" target="_blank" rel="noopener">PPSSPP 官方頁面</a>
+              <a href="https://github.com/root-hunter/ppsspp-web" target="_blank" rel="noopener">介面原始碼</a>
+              <a href="https://github.com/root-hunter" target="_blank" rel="noopener">維護者</a>
+            </div>
+          </div>
+
+          <div class="info-group">
+            <h3>原版 PPSSPP</h3>
+            <div class="about-text">
+              PPSSPP 由 Henrik Rydgård 與眾多貢獻者製作。這不是 PPSSPP 官方版本，原專案的署名與授權條款均保留。
+            </div>
+            <div class="about-links">
+              <a href="https://github.com/hrydgard/ppsspp" target="_blank" rel="noopener">原版專案</a>
+            </div>
+          </div>
+
+          <div class="info-group">
+            <h3>授權</h3>
+            <div class="about-text">
+              不附帶任何遊戲、BIOS 或 PSP 軟體，請使用您合法取得的檔案。完整署名請見授權條款與 PPSSPP 原專案。
+            </div>
+            <div class="about-links">
+              <a href="LICENSE.TXT" target="_blank" rel="noopener">授權條款</a>
+              <a href="README.md" target="_blank" rel="noopener">說明文件</a>
+            </div>
+          </div>
+          <label class="menu-motion-setting"><input id="devModeToggle" type="checkbox"> 開發者模式</label>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tabLog">
+        <div id="logPanel"><pre id="log"></pre></div>
+        <div class="log-toolbar">
+          <input id="logFilter" aria-label="篩選記錄" placeholder="篩選…" type="search" autocomplete="off" spellcheck="false">
+          <button id="clearLogBtn" title="清除"><i data-lucide="trash-2"></i></button>
+        </div>
+      </div>
+      <footer class="console-hints"><span><kbd>↔ ↕</kbd> 移動</span><span><kbd>A / ×</kbd> 選擇</span><span><kbd>B / ○</kbd> 返回</span><span><kbd>LB / RB</kbd> 分頁</span><span class="hint-pages" hidden><kbd>L3 / R3</kbd> <span id="controllerPageStatus">換頁</span></span><span class="hint-scroll"><kbd>右搖桿</kbd> 捲動</span><span class="hint-menu"><kbd>PS</kbd> 暫停選單，長按回主選單</span><span class="hint-fullscreen"><kbd>Y / △</kbd> 全螢幕</span><span id="consoleInputStatus" role="status">鍵盤 · 滑鼠 · 觸控</span></footer>
+    </section>
+
+  <div id="toast" role="status"></div>
+  <div id="demoAnnouncement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="saveInfoModal" class="collection-modal" aria-hidden="true">
+    <div class="save-info-dialog" role="dialog" aria-modal="true" aria-labelledby="saveInfoTitle">
+      <div class="save-dialog-heading"><div id="saveInfoIcon"></div><div><h2 id="saveInfoTitle"></h2><p id="saveInfoSummary"></p></div><button id="saveInfoCloseBtn" type="button" aria-label="關閉"><i data-lucide="x"></i></button></div>
+      <div id="saveInfoSlots"></div>
+    </div>
+  </div>
+  <div id="gameInfoModal" aria-hidden="true">
+    <div class="game-info-dialog" role="dialog" aria-modal="true" aria-labelledby="gameInfoTitle">
+      <div class="game-info-cover" id="gameInfoCover"></div>
+      <div class="game-info-body">
+        <div class="game-info-title" id="gameInfoTitle"></div>
+        <div id="gameInfoRows"></div>
+      </div>
+      <div class="game-info-actions">
+        <button id="gameInfoPlayBtn" class="primary"><i data-lucide="play"></i> 開始遊戲</button>
+        <details class="game-options"><summary>更多</summary><div class="action-stack">
+          <button id="gameInfoFavoriteBtn" type="button"><i data-lucide="hard-drive"></i> 啟動時預先載入</button>
+          <button id="gameInfoUploadBtn" type="button" class="drive-sync-btn">上傳到雲端硬碟</button>
+          <button id="gameInfoDeleteBtn" type="button" class="danger">刪除遊戲</button>
+        </div></details>
+        <button id="gameInfoCloseBtn"><i data-lucide="x"></i> 關閉</button>
+      </div>
+    </div>
+  </div>
+  </div>

@@ -1,0 +1,94 @@
+--- a/Core/Util/PPGeDraw.cpp
++++ b/Core/Util/PPGeDraw.cpp
+@@ -761 +761,74 @@
+-static bool HasTextDrawer() {
++#include <emscripten.h>
++
++// PPGe runs in a worker. Reuse its text layout and bitmap cache, drawing only
++// strings with missing glyphs through the browser's installed font fallback.
++EM_JS(int, DialogCanvas, (const char *text, int length, int size, unsigned char *out, int w, int h), {
++	try {
++		if (!Module['dialog2D']) {
++			Module['dialog2D'] = new OffscreenCanvas(1, 1).getContext('2d', {willReadFrequently: true});
++		}
++		const ctx = Module['dialog2D'];
++		if (!ctx || !text) return ctx ? 1 : 0;
++		const lines = UTF8ToString(text, length).split('\n');
++		const font = size + 'px "Microsoft YaHei", "Microsoft JhengHei", sans-serif';
++		const lineHeight = Math.ceil(size * 4 / 3);
++		if (!out) {
++			ctx.font = font;
++			let width = 1;
++			for (const line of lines) width = Math.max(width, Math.ceil(ctx.measureText(line).width));
++			return (Math.min(512, lines.length * lineHeight) << 16) | Math.min(1024, width);
++		}
++		ctx.canvas.width = w;
++		ctx.canvas.height = h;
++		ctx.font = font;
++		for (let i = 0; i < lines.length && i * lineHeight < h; i++)
++			ctx.fillText(lines[i], 0, i * lineHeight + size);
++		const pixels = ctx.getImageData(0, 0, w, h).data;
++		for (let i = 0; i < w * h; i++) HEAPU8[out + i] = pixels[4 * i + 3];
++		return 1;
++	} catch (e) {
++		return 0;
++	}
++});
++
++class DialogTextDrawer final : public TextDrawer {
++public:
++	explicit DialogTextDrawer(Draw::DrawContext *draw) : TextDrawer(draw) {}
++	void SetOrCreateFont(const FontStyle &style) override { fontStyle_ = style; }
++	void ClearFonts() override {}
++	bool SupportsColorEmoji() const override { return false; }
++
++	void MeasureStringInternal(std::string_view s, float *w, float *h) override {
++		int dims = DialogCanvas(s.data(), s.size(), fontStyle_.sizePts * 4 / 3, nullptr, 0, 0);
++		*w = dims & 0xffff;
++		*h = dims >> 16;
++	}
++
++	bool DrawStringBitmap(std::vector<uint8_t> &bitmap, TextStringEntry &entry, Draw::DataFormat,
++			std::string_view s, int, bool) override {
++		float w, h;
++		MeasureStringInternal(s, &w, &h);
++		if (!h)
++			return false;
++		int stride = ((int)w + 1) & ~1;
++		bitmap.resize(stride * (int)h);
++		if (!DialogCanvas(s.data(), s.size(), fontStyle_.sizePts * 4 / 3, bitmap.data(), stride, h))
++			return false;
++		entry.width = w;
++		entry.bmWidth = stride;
++		entry.height = entry.bmHeight = h;
++		return true;
++	}
++};
++
++static bool HasTextDrawer(std::string_view s) {
++	if (g_ppge_atlas.num_fonts) {
++		UTF8 utf(s);
++		while (!utf.end()) {
++			u32 ch = utf.next();
++			if (ch >= 0x80 && !g_ppge_atlas.fonts[0].getChar(ch))
++				goto needFont;
++		}
++		return false;
++	}
++needFont:
+@@ -768 +841 @@
+-	textDrawer = TextDrawer::Create(g_draw);
++	textDrawer = DialogCanvas(nullptr, 0, 0, nullptr, 0, 0) ? new DialogTextDrawer(g_draw) : nullptr;
+@@ -785 +858 @@
+-	if (HasTextDrawer()) {
++	if (HasTextDrawer(s)) {
+@@ -920 +993,2 @@
+-		textDrawer->DrawStringBitmapRect(bitmapData, im.entry, Draw::DataFormat::R8_UNORM, cleaned.c_str(), b, tdalign, false);
++		if (!textDrawer->DrawStringBitmapRect(bitmapData, im.entry, Draw::DataFormat::R8_UNORM, cleaned.c_str(), b, tdalign, false))
++			return im;
+@@ -1067 +1141 @@
+-	if (HasTextDrawer()) {
++	if (HasTextDrawer(str)) {
+@@ -1118 +1192 @@
+-	if (HasTextDrawer()) {
++	if (HasTextDrawer(s)) {

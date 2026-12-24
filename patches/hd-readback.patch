@@ -1,0 +1,465 @@
+diff --git a/Common/GPU/OpenGL/GLQueueRunner.cpp b/Common/GPU/OpenGL/GLQueueRunner.cpp
+index 664b598..718630e 100644
+--- a/Common/GPU/OpenGL/GLQueueRunner.cpp
++++ b/Common/GPU/OpenGL/GLQueueRunner.cpp
+@@ -1,5 +1,7 @@
+ #include "ppsspp_config.h"
+ #include <emscripten.h>
++#include <algorithm>
++#include <cstring>
+ 
+ #include "Common/GPU/OpenGL/GLCommon.h"
+ #include "Common/GPU/OpenGL/GLDebugLog.h"
+@@ -89,6 +91,13 @@ void GLQueueRunner::DestroyDeviceObjects() {
+ 	delete[] readbackBuffer_;
+ 	readbackBuffer_ = nullptr;
+ 	readbackBufferSize_ = 0;
++	{
++		std::lock_guard<std::mutex> lock(delayedReadbackMutex_);
++		for (auto &readback : delayedReadbacks_) {
++			DestroyDelayedReadback(*readback);
++		}
++		delayedReadbacks_.clear();
++	}
+ 	CHECK_GL_ERROR_IF_DEBUG();
+ }
+ 
+@@ -1578,6 +1587,13 @@ void GLQueueRunner::PerformReadback(const GLRStep &pass) {
+ 
+ 	GLRect2D rect = pass.readback.srcRect;
+ 
++	if (pass.readback.delayed) {
++		PerformDelayedReadback(pass);
++		glPixelStorei(GL_PACK_ROW_LENGTH, 0);
++		CHECK_GL_ERROR_IF_DEBUG();
++		return;
++	}
++
+ 	int readbackSize = srcAlignment * rect.w * rect.h;
+ 	if (readbackSize > readbackBufferSize_) {
+ 		delete[] readbackBuffer_;
+@@ -1595,6 +1611,143 @@ void GLQueueRunner::PerformReadback(const GLRStep &pass) {
+ 	CHECK_GL_ERROR_IF_DEBUG();
+ }
+ 
++GLRDelayedReadback *GLQueueRunner::FindDelayedReadback(const GLRDelayedReadbackKey &key) {
++	for (auto &readback : delayedReadbacks_) {
++		if (readback->key == key)
++			return readback.get();
++	}
++	return nullptr;
++}
++
++bool GLQueueRunner::CopyFromDelayedReadback(const GLRDelayedReadbackKey &key, uint64_t minFrameId, Draw::DataFormat destFormat, int pixelStride, uint8_t *pixels) {
++	std::lock_guard<std::mutex> lock(delayedReadbackMutex_);
++	const GLRDelayedReadback *readback = FindDelayedReadback(key);
++	if (!readback || readback->resultFrameId == 0 || readback->resultFrameId < minFrameId) {
++		return false;
++	}
++	if (destFormat != Draw::DataFormat::R8G8B8A8_UNORM) {
++		ConvertFromRGBA8888(pixels, readback->pixels.data(), pixelStride, key.w, key.w, key.h, destFormat);
++	} else {
++		for (int y = 0; y < key.h; y++) {
++			memcpy(pixels + y * pixelStride * 4, readback->pixels.data() + y * key.w * 4, key.w * 4);
++		}
++	}
++	return true;
++}
++
++void GLQueueRunner::SeedDelayedReadback(const GLRDelayedReadbackKey &key, uint64_t frameId) {
++	std::lock_guard<std::mutex> lock(delayedReadbackMutex_);
++	GLRDelayedReadback *readback = FindDelayedReadback(key);
++	const size_t size = key.w * key.h * 4;
++	if (readback && readbackBuffer_ && (size_t)readbackBufferSize_ >= size) {
++		readback->pixels.assign(readbackBuffer_, readbackBuffer_ + size);
++		readback->resultFrameId = frameId;
++	}
++}
++
++#if PPSSPP_PLATFORM(EMSCRIPTEN)
++
++// Not part of ES 3.0, so not in gl3stub.h. Emscripten implements it for WebGL 2, where buffers can't be mapped for reading.
++extern "C" void glGetBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, void *data);
++
++void GLQueueRunner::PerformDelayedReadback(const GLRStep &pass) {
++	const GLRect2D &rect = pass.readback.srcRect;
++	const GLRDelayedReadbackKey key{ pass.readback.src, rect.x, rect.y, rect.w, rect.h };
++
++	GLRDelayedReadback *readback = FindDelayedReadback(key);
++	if (!readback) {
++		std::lock_guard<std::mutex> lock(delayedReadbackMutex_);
++		delayedReadbacks_.push_back(std::make_unique<GLRDelayedReadback>());
++		readback = delayedReadbacks_.back().get();
++		readback->key = key;
++	}
++	readback->lastRequestFrameId = pass.readback.frameId;
++
++	if (readback->numPending == GLRDelayedReadback::NUM_BUFFERS) {
++		// All buffers are still in flight. Skip this one, the reader falls back to blocking if results get too old.
++		return;
++	}
++
++	auto &pending = readback->pending[(readback->oldestPending + readback->numPending) % GLRDelayedReadback::NUM_BUFFERS];
++	if (!pending.buffer) {
++		glGenBuffers(1, &pending.buffer);
++	}
++	glBindBuffer(GL_PIXEL_PACK_BUFFER, pending.buffer);
++	// Respecify the storage every time. Chrome logs a warning per frame if a read buffer is simply written again.
++	glBufferData(GL_PIXEL_PACK_BUFFER, rect.w * rect.h * 4, nullptr, GL_STREAM_READ);
++	glReadPixels(rect.x, rect.y, rect.w, rect.h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++	glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++	pending.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++	pending.frameId = pass.readback.frameId;
++	readback->numPending++;
++	// The fence is only guaranteed to signal once it has been submitted.
++	glFlush();
++}
++
++void GLQueueRunner::DestroyDelayedReadback(GLRDelayedReadback &readback) {
++	for (auto &pending : readback.pending) {
++		if (pending.fence)
++			glDeleteSync(pending.fence);
++		if (pending.buffer)
++			glDeleteBuffers(1, &pending.buffer);
++		pending = {};
++	}
++}
++
++void GLQueueRunner::PollDelayedReadbacks() {
++	uint64_t newestRequest = 0;
++	for (auto &readback : delayedReadbacks_) {
++		newestRequest = std::max(newestRequest, readback->lastRequestFrameId);
++		while (readback->numPending > 0) {
++			auto &pending = readback->pending[readback->oldestPending];
++			GLenum status = glClientWaitSync(pending.fence, 0, 0);
++			if (status == GL_TIMEOUT_EXPIRED) {
++				break;
++			}
++			glDeleteSync(pending.fence);
++			pending.fence = nullptr;
++			readback->oldestPending = (readback->oldestPending + 1) % GLRDelayedReadback::NUM_BUFFERS;
++			readback->numPending--;
++			if (status == GL_WAIT_FAILED) {
++				continue;
++			}
++
++			std::lock_guard<std::mutex> lock(delayedReadbackMutex_);
++			// A blocking read may have been newer.
++			if (pending.frameId <= readback->resultFrameId) {
++				continue;
++			}
++			const GLRDelayedReadbackKey &key = readback->key;
++			readback->pixels.resize(key.w * key.h * 4);
++			glBindBuffer(GL_PIXEL_PACK_BUFFER, pending.buffer);
++			glGetBufferSubData(GL_PIXEL_PACK_BUFFER, 0, readback->pixels.size(), readback->pixels.data());
++			glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++			readback->resultFrameId = pending.frameId;
++		}
++	}
++
++	// Drop entries that haven't been used in a while, compared to the ones that are.
++	const uint64_t MAX_UNUSED_FRAMES = 60;
++	for (size_t i = 0; i < delayedReadbacks_.size(); ) {
++		if (delayedReadbacks_[i]->lastRequestFrameId + MAX_UNUSED_FRAMES < newestRequest) {
++			std::lock_guard<std::mutex> lock(delayedReadbackMutex_);
++			DestroyDelayedReadback(*delayedReadbacks_[i]);
++			delayedReadbacks_.erase(delayedReadbacks_.begin() + i);
++		} else {
++			i++;
++		}
++	}
++}
++
++#else
++
++// Other platforms never request delayed readbacks, see GLRenderManager::CopyFramebufferToMemory.
++void GLQueueRunner::PerformDelayedReadback(const GLRStep &pass) {}
++void GLQueueRunner::DestroyDelayedReadback(GLRDelayedReadback &readback) {}
++void GLQueueRunner::PollDelayedReadbacks() {}
++
++#endif
++
+ void GLQueueRunner::PerformReadbackImage(const GLRStep &pass) {
+ #ifndef USING_GLES2
+ 	GLRTexture *tex = pass.readback_image.texture;
+diff --git a/Common/GPU/OpenGL/GLQueueRunner.h b/Common/GPU/OpenGL/GLQueueRunner.h
+index 6c36f24..bf557d1 100644
+--- a/Common/GPU/OpenGL/GLQueueRunner.h
++++ b/Common/GPU/OpenGL/GLQueueRunner.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <memory>
++#include <mutex>
+ #include <vector>
+ #include <set>
+ #include <unordered_map>
+@@ -331,6 +333,8 @@ struct GLRStep {
+ 			GLRect2D srcRect;
+ 			int aspectMask;
+ 			Draw::DataFormat dstFormat;
++			bool delayed;  // Read into a pixel buffer, the result is collected in a later event loop turn.
++			uint64_t frameId;
+ 		} readback;
+ 		struct {
+ 			GLRTexture *texture;
+@@ -340,6 +344,36 @@ struct GLRStep {
+ 	};
+ };
+ 
++// Identifies a repeated small color readback.
++struct GLRDelayedReadbackKey {
++	const GLRFramebuffer *src;
++	int x, y, w, h;
++
++	bool operator==(const GLRDelayedReadbackKey &other) const {
++		return src == other.src && x == other.x && y == other.y && w == other.w && h == other.h;
++	}
++};
++
++// Results are kept as packed RGBA8888. The pixel buffers belong to the render thread,
++// "pixels" and the ids are shared with the emulation thread under delayedReadbackMutex_.
++struct GLRDelayedReadback {
++	enum { NUM_BUFFERS = 3 };
++	struct Pending {
++		GLuint buffer = 0;
++		GLsync fence = nullptr;
++		uint64_t frameId = 0;
++	};
++	GLRDelayedReadbackKey key{};
++	// Used as a ring, so results are collected in order.
++	Pending pending[NUM_BUFFERS];
++	int oldestPending = 0;
++	int numPending = 0;
++
++	std::vector<uint8_t> pixels;
++	uint64_t resultFrameId = 0;  // 0 means no result yet.
++	uint64_t lastRequestFrameId = 0;
++};
++
+ class GLQueueRunner {
+ public:
+ 	GLQueueRunner() {}
+@@ -362,6 +396,14 @@ class GLQueueRunner {
+ 
+ 	void CopyFromReadbackBuffer(GLRFramebuffer *framebuffer, int width, int height, Draw::DataFormat srcFormat, Draw::DataFormat destFormat, int pixelStride, uint8_t *pixels);
+ 
++	// Emulation thread. Copies the newest finished result if it isn't older than minFrameId.
++	bool CopyFromDelayedReadback(const GLRDelayedReadbackKey &key, uint64_t minFrameId, Draw::DataFormat destFormat, int pixelStride, uint8_t *pixels);
++	// Emulation thread, right after a blocking readback. Makes sure older delayed results of the same area aren't used.
++	void SeedDelayedReadback(const GLRDelayedReadbackKey &key, uint64_t frameId);
++
++	// Render thread. Collects finished delayed readbacks, never waits.
++	void PollDelayedReadbacks();
++
+ 	void Resize(int width, int height) {
+ 		targetWidth_ = width;
+ 		targetHeight_ = height;
+@@ -382,6 +424,9 @@ class GLQueueRunner {
+ 	void PerformBlit(const GLRStep &pass);
+ 	void PerformReadback(const GLRStep &pass);
+ 	void PerformReadbackImage(const GLRStep &pass);
++	void PerformDelayedReadback(const GLRStep &pass);
++	void DestroyDelayedReadback(GLRDelayedReadback &readback);
++	GLRDelayedReadback *FindDelayedReadback(const GLRDelayedReadbackKey &key);
+ 
+ 	void fbo_ext_create(const GLRInitStep &step);  // Unused on some platforms
+ 	void fbo_bind_fb_target(bool read, GLuint name);
+@@ -407,6 +452,10 @@ class GLQueueRunner {
+ 	int readbackBufferSize_ = 0;
+ 	uint32_t readbackAspectMask_ = 0;
+ 
++	// Entries are only added and removed by the render thread.
++	std::vector<std::unique_ptr<GLRDelayedReadback>> delayedReadbacks_;
++	std::mutex delayedReadbackMutex_;
++
+ 	float maxAnisotropyLevel_ = 0.0f;
+ 
+ 	// Framebuffer state?
+diff --git a/Common/GPU/OpenGL/GLRenderManager.cpp b/Common/GPU/OpenGL/GLRenderManager.cpp
+index cf09778..056be03 100644
+--- a/Common/GPU/OpenGL/GLRenderManager.cpp
++++ b/Common/GPU/OpenGL/GLRenderManager.cpp
+@@ -2,0 +3,2 @@
++#include <atomic>
++#include <emscripten.h>
+@@ -24,0 +27,13 @@ std::thread::id renderThreadId;
++#ifdef __EMSCRIPTEN__
++// The disc worker can block several times per frame. Wake the browser for
++// these small transfers instead of waiting for the next SDL timer tick.
++// Only the renderer owns the GL context. Never retain a pointer in JS:
++// a regular SDL tick can finish the sync before the notification arrives.
++static std::atomic<GLRenderManager *> pendingReadback{nullptr};
++
++extern "C" EMSCRIPTEN_KEEPALIVE void hdDrainReadback() {
++	if (auto *renderer = pendingReadback.load())
++		renderer->ThreadFrameAvailable();
++}
++#endif
++
+@@ -177,6 +192,7 @@ bool GLRenderManager::ThreadFrame(bool waitIfEmpty) {
+ // Returns true when a PRESENT task was processed (frame complete).
+ bool GLRenderManager::ThreadFrameAvailable() {
+ 	_assert_(runCompileThread_);
++	queueRunner_.PollDelayedReadbacks();
+ 	bool frameComplete = false;
+ 	while (true) {
+ 		GLRRenderThreadTask *task = nullptr;
+@@ -326,17 +342,47 @@ void GLRenderManager::BlitFramebuffer(GLRFramebuffer *src, GLRect2D srcRect, GLR
+ bool GLRenderManager::CopyFramebufferToMemory(GLRFramebuffer *src, int aspectBits, int x, int y, int w, int h, Draw::DataFormat destFormat, uint8_t *pixels, int pixelStride, Draw::ReadbackMode mode, const char *tag) {
+ 	_assert_(pixels);
+ 
+-	GLRStep *step = new GLRStep{ GLRStepType::READBACK };
+-	step->readback.src = src;
+-	step->readback.srcRect = { x, y, w, h };
+-	step->readback.aspectMask = aspectBits;
+-	step->readback.dstFormat = destFormat;
+-	step->dependencies.insert(src);
+-	step->tag = tag;
+-	steps_.push_back(step);
++	const uint64_t frameId = frameData_[curFrame_].frameId;
++	auto pushReadback = [&](bool delayed) {
++		GLRStep *step = new GLRStep{ GLRStepType::READBACK };
++		step->readback.src = src;
++		step->readback.srcRect = { x, y, w, h };
++		step->readback.aspectMask = aspectBits;
++		step->readback.dstFormat = destFormat;
++		step->readback.delayed = delayed;
++		step->readback.frameId = frameId;
++		step->dependencies.insert(src);
++		step->tag = tag;
++		steps_.push_back(step);
++		curRenderStep_ = nullptr;
++	};
+ 
+-	curRenderStep_ = nullptr;
++	const GLRDelayedReadbackKey key{ src, x, y, w, h };
++#ifdef __EMSCRIPTEN__
++	// When the GL queue is drained by the browser's main thread, a blocking readback makes the emulation
++	// thread wait until that thread has caught up. If the caller accepts older data, read into a pixel
++	// buffer instead and use the newest finished result.
++	const bool delayed = mode == Draw::ReadbackMode::OLD_DATA_OK && src && (aspectBits & GL_COLOR_BUFFER_BIT) &&
++		gl_extensions.GLES3 && !emscripten_is_main_runtime_thread();
++	if (delayed) {
++		const uint64_t MAX_AGE_FRAMES = 8;
++		pushReadback(true);
++		if (queueRunner_.CopyFromDelayedReadback(key, frameId - MAX_AGE_FRAMES, destFormat, pixelStride, pixels)) {
++			return true;
++		}
++		// Nothing recent enough, so do a normal readback this time.
++	}
++#endif
++
++	pushReadback(false);
++#ifdef __EMSCRIPTEN__
++	if (w == 64 && h == 32 && (aspectBits & GL_COLOR_BUFFER_BIT) && !emscripten_is_main_runtime_thread())
++		pendingReadback.store(this);
++#endif
+ 	FlushSync();
++	if (aspectBits & GL_COLOR_BUFFER_BIT) {
++		queueRunner_.SeedDelayedReadback(key, frameId);
++	}
+ 
+ 	Draw::DataFormat srcFormat;
+ 	if (aspectBits & GL_COLOR_BUFFER_BIT) {
+@@ -564,0 +611,3 @@ bool GLRenderManager::Run(GLRRenderThreadTask &task) {
++#ifdef __EMSCRIPTEN__
++		pendingReadback.store(nullptr);
++#endif
+@@ -609,0 +659,12 @@ void GLRenderManager::FlushSync() {
++#ifdef __EMSCRIPTEN__
++			if (pendingReadback.load() == this) {
++				// Defer until JS regains control to avoid re-entering GL from
++				// a proxied call. Paused loops resume via the normal SDL path.
++				MAIN_THREAD_ASYNC_EM_ASM({
++					queueMicrotask(() => {
++						if (MainLoop.scheduler && Module['hdDiscWorker'])
++							MainLoop.runIter(Module['_hdDrainReadback']);
++					});
++				});
++			}
++#endif
+diff --git a/GPU/Common/FramebufferManagerCommon.cpp b/GPU/Common/FramebufferManagerCommon.cpp
+index dc4c41f..8f71b4b 100644
+--- a/GPU/Common/FramebufferManagerCommon.cpp
++++ b/GPU/Common/FramebufferManagerCommon.cpp
+@@ -2216,7 +2216,7 @@ bool FramebufferManagerCommon::NotifyFramebufferCopy(u32 src, u32 dst, int size,
+ 		if (srcH == 0 || srcY + srcH > srcBuffer->bufferHeight) {
+ 			WARN_LOG_ONCE(btdcpyheight, Log::FrameBuf, "Memcpy fbo download %08x -> %08x skipped, %d+%d is taller than %d", src, dst, srcY, srcH, srcBuffer->bufferHeight);
+ 		} else if (GetSkipGPUReadbackMode() == SkipGPUReadbackMode::NO_SKIP && (!srcBuffer->memoryUpdated || channel == RASTER_DEPTH)) {
+-			ReadFramebufferToMemory(srcBuffer, 0, srcY, srcBuffer->width, srcH, channel, Draw::ReadbackMode::BLOCK);
++			ReadFramebufferToMemory(srcBuffer, 0, srcY, srcBuffer->width, srcH, channel, ChooseReadbackMode(srcBuffer, srcBuffer->width, srcH, channel));
+ 			srcBuffer->usageFlags = (srcBuffer->usageFlags | FB_USAGE_DOWNLOAD) & ~FB_USAGE_DOWNLOAD_CLEAR;
+ 		}
+ 		return false;
+@@ -2814,7 +2814,8 @@ bool FramebufferManagerCommon::NotifyBlockTransferBefore(u32 dstBasePtr, int dst
+ 				if (tooTall) {
+ 					WARN_LOG_ONCE(btdheight, Log::G3D, "Block transfer download %08x -> %08x dangerous, %d+%d is taller than %d", srcBasePtr, dstBasePtr, srcRect.y, srcRect.h, srcRect.vfb->bufferHeight);
+ 				}
+-				ReadFramebufferToMemory(srcRect.vfb, static_cast<int>(srcX * srcXFactor), srcY, static_cast<int>(srcRect.w_bytes * srcXFactor), srcRect.h, RASTER_COLOR, Draw::ReadbackMode::BLOCK);
++				ReadFramebufferToMemory(srcRect.vfb, static_cast<int>(srcX * srcXFactor), srcY, static_cast<int>(srcRect.w_bytes * srcXFactor), srcRect.h, RASTER_COLOR,
++					ChooseReadbackMode(srcRect.vfb, static_cast<int>(srcRect.w_bytes * srcXFactor), srcRect.h, RASTER_COLOR));
+ 				srcRect.vfb->usageFlags = (srcRect.vfb->usageFlags | FB_USAGE_DOWNLOAD) & ~FB_USAGE_DOWNLOAD_CLEAR;
+ 			}
+ 		}
+@@ -3269,6 +3270,34 @@ bool FramebufferManagerCommon::ReadbackStencilbuffer(Draw::Framebuffer *fbo, int
+ 	return draw_->CopyFramebufferToMemory(fbo, Draw::Aspect::DEPTH_BIT, x, y, w, h, Draw::DataFormat::S8, pixels, pixelsStride, mode, "ReadbackStencilbufferSync");
+ }
+ 
++// Small buffers that are read back once every frame are normally used for effects, where a result from a frame or
++// two ago is fine and waiting for the GPU is expensive. Anything else must be exact: full-screen copies are often used as
++// the background of the next scene, and a buffer that's read several times per frame probably has different contents each time.
++Draw::ReadbackMode FramebufferManagerCommon::ChooseReadbackMode(VirtualFramebuffer *vfb, int w, int h, RasterChannel channel) {
++	const int MAX_PIXELS = 64 * 64;
++	const int MAX_FLIPS_BETWEEN = 4;
++	const int MIN_REPEATS = 3;
++
++	// Block transfers can ask for more than the buffer has, ReadFramebufferToMemory clamps it the same way.
++	w = std::min(w, (int)vfb->bufferWidth);
++
++	const int flips = gpuStats.numFlips - vfb->lastReadbackFlip;
++	const bool sameArea = vfb->lastReadbackWidth == w && vfb->lastReadbackHeight == h;
++	if (sameArea && flips > 0 && flips <= MAX_FLIPS_BETWEEN) {
++		vfb->readbackRepeats++;
++	} else {
++		vfb->readbackRepeats = 0;
++	}
++	vfb->lastReadbackFlip = gpuStats.numFlips;
++	vfb->lastReadbackWidth = w;
++	vfb->lastReadbackHeight = h;
++
++	if (channel != RASTER_COLOR || w * h > MAX_PIXELS || gameUsesSequentialCopies_ || vfb->readbackRepeats < MIN_REPEATS) {
++		return Draw::ReadbackMode::BLOCK;
++	}
++	return Draw::ReadbackMode::OLD_DATA_OK;
++}
++
+ void FramebufferManagerCommon::ReadFramebufferToMemory(VirtualFramebuffer *vfb, int x, int y, int w, int h, RasterChannel channel, Draw::ReadbackMode mode) {
+ 	if (!vfb || !vfb->fbo) {
+ 		return;
+diff --git a/GPU/Common/FramebufferManagerCommon.h b/GPU/Common/FramebufferManagerCommon.h
+index 883a51a..720e6d4 100644
+--- a/GPU/Common/FramebufferManagerCommon.h
++++ b/GPU/Common/FramebufferManagerCommon.h
+@@ -130,6 +130,12 @@ struct VirtualFramebuffer {
+ 	// Means that the whole image has already been read back to memory - used when combining small readbacks (gameUsesSequentialCopies_).
+ 	bool memoryUpdated;
+ 
++	// Used to detect small readbacks repeated every frame, see ChooseReadbackMode.
++	int lastReadbackFlip;
++	int readbackRepeats;
++	int lastReadbackWidth;
++	int lastReadbackHeight;
++
+ 	// TODO: Fold into usageFlags?
+ 	bool dirtyAfterDisplay;
+ 	bool reallyDirtyAfterDisplay;  // takes frame skipping into account
+@@ -360,6 +366,7 @@ class FramebufferManagerCommon {
+ 	void NotifyBlockTransferAfter(u32 dstBasePtr, int dstStride, int dstX, int dstY, u32 srcBasePtr, int srcStride, int srcX, int srcY, int w, int h, int bpp, u32 skipDrawReason);
+ 
+ 	bool BindFramebufferAsColorTexture(int stage, VirtualFramebuffer *framebuffer, int flags, int layer);
++	Draw::ReadbackMode ChooseReadbackMode(VirtualFramebuffer *vfb, int w, int h, RasterChannel channel);
+ 	void ReadFramebufferToMemory(VirtualFramebuffer *vfb, int x, int y, int w, int h, RasterChannel channel, Draw::ReadbackMode mode);
+ 
+ 	void DownloadFramebufferForClut(u32 fb_address, u32 loadBytes);

@@ -1,0 +1,218 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 05ec43448..4f85d5b59 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1589,6 +1589,9 @@ else()
+ 		SDL/SDLMain.cpp
+ 		SDL/SDLGLGraphicsContext.cpp
+ 	)
++	if(EMSCRIPTEN)
++		list(APPEND nativeExtra SDL/WasmPanel.cpp)
++	endif()
+ 	if(EMSCRIPTEN AND WASM_ADHOC_TESTS)
+ 		list(APPEND nativeExtra SDL/WasmAdhocProbe.cpp)
+ 	endif()
+diff --git a/SDL/WasmPanel.cpp b/SDL/WasmPanel.cpp
+new file mode 100644
+index 000000000..4076bf2a2
+--- /dev/null
++++ b/SDL/WasmPanel.cpp
+@@ -0,0 +1,165 @@
++// Lets the web page's own panel do what PPSSPP's native settings, pause and control screens do.
++// The page sends short text commands. They run where the UI runs, between frames, and each one
++// leaves a fresh JSON snapshot behind for the page to read.
++#include <emscripten.h>
++#include <algorithm>
++#include <cmath>
++#include <cstdlib>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include "Common/Data/Format/JSONWriter.h"
++#include "Common/Input/InputState.h"
++#include "Common/System/OSD.h"
++#include "Common/System/System.h"
++#include "Core/Config.h"
++#include "Core/ConfigValues.h"
++#include "Core/ELF/ParamSFO.h"
++#include "Core/HLE/sceNet.h"
++#include "Core/KeyMap.h"
++#include "Core/RetroAchievements.h"
++#include "Core/SaveState.h"
++#include "Core/System.h"
++
++static std::mutex g_panelLock;
++static std::string g_panelState;
++static int g_panelSerial;
++static int g_bindTarget;  // PSP button waiting for a key, 0 when idle.
++
++struct PanelInt { const char *name; int *value; int low; int high; UIMessage message; bool notify; };
++struct PanelBool { const char *name; bool *value; bool notify; };
++static const PanelInt panelInts[] = {
++	{ "resolution", &g_Config.iInternalResolution, 0, 16, UIMessage::GPU_RENDER_RESIZED, true },
++	{ "volume", &g_Config.iGameVolume, VOLUME_OFF, VOLUMEHI_FULL, UIMessage::GPU_CONFIG_CHANGED, false },
++	{ "status", &g_Config.iShowStatusFlags, 0, 0xFFFF, UIMessage::GPU_CONFIG_CHANGED, false },
++};
++static const PanelBool panelBools[] = {
++	{ "skinning", &g_Config.bSoftwareSkinning, true },
++	{ "sound", &g_Config.bEnableSound, false },
++};
++
++static bool IsPad(const KeyMap::MultiInputMapping &mapping) {
++	return !mapping.empty() && mapping.mappings[0].deviceId != DEVICE_ID_KEYBOARD && mapping.mappings[0].deviceId != DEVICE_ID_MOUSE;
++}
++
++static void Snapshot() {
++	json::JsonWriter json;
++	json.begin();
++	for (const PanelInt &item : panelInts) json.writeInt(item.name, *item.value);
++	for (const PanelBool &item : panelBools) json.writeBool(item.name, *item.value);
++	json.writeBool("perGame", g_Config.IsGameSpecific());
++	json.writeBool("running", PSP_IsInited());
++	json.writeBool("statesAllowed", !Achievements::HardcoreModeActive() && NetworkAllowSaveState());
++	if (PSP_IsInited()) {
++		const std::string prefix = SaveState::GetGamePrefix(g_paramSFO);
++		SaveState::Rescan(prefix);
++		json.writeInt("slot", SaveState::GetCurrentSlot());
++		json.writeBool("undoLoad", SaveState::HasUndoLoad(prefix));
++		json.writeBool("undoSave", SaveState::HasUndoLastSave(prefix));
++		json.pushArray("slots");
++		for (int i = 0; i < g_Config.iSaveStateSlotCount; i++) {
++			const bool exists = SaveState::HasSaveInSlot(prefix, i);
++			json.pushDict();
++			json.writeBool("exists", exists);
++			json.writeString("date", exists ? SaveState::GetSlotDateAsString(prefix, i) : "");
++			json.writeString("shot", SaveState::HasScreenshotInSlot(prefix, i) ? SaveState::GenerateSaveSlotPath(prefix, i, SaveState::SCREENSHOT_EXTENSION).ToString() : "");
++			json.pop();
++		}
++		json.pop();
++	}
++	json.writeInt("binding", g_bindTarget);
++	json.pushDict("keys");
++	size_t count = 0;
++	const KeyMap::KeyMap_IntStrPair *buttons = KeyMap::GetMappableKeys(&count);
++	for (size_t i = 0; i < count; i++) {
++		std::vector<KeyMap::MultiInputMapping> mappings;
++		KeyMap::InputMappingsFromPspButton(buttons[i].key, &mappings, false);
++		if (mappings.empty()) continue;
++		json.pushArray(std::to_string(buttons[i].key));
++		for (const auto &mapping : mappings) {
++			json.pushArray();
++			json.writeString(IsPad(mapping) ? "pad" : "key");
++			json.writeString(mapping.ToVisualString());
++			json.pop();
++		}
++		json.pop();
++	}
++	json.pop();
++	std::lock_guard<std::mutex> guard(g_panelLock);
++	json.writeInt("serial", ++g_panelSerial);
++	json.end();
++	g_panelState = json.str();
++}
++
++static void AfterState(SaveState::Status status, std::string_view message) {
++	if (!message.empty())
++		g_OSD.Show(status == SaveState::Status::SUCCESS ? OSDType::MESSAGE_SUCCESS : OSDType::MESSAGE_ERROR, message, status == SaveState::Status::SUCCESS ? 2.0 : 5.0);
++	System_RunOnMainThread(&Snapshot);
++}
++
++// Replaces only the mappings of one kind, so rebinding a key leaves the controller alone.
++static void Bind(int button, bool pad, const KeyMap::MultiInputMapping *added) {
++	std::vector<KeyMap::MultiInputMapping> mappings;
++	KeyMap::InputMappingsFromPspButton(button, &mappings, false);
++	mappings.erase(std::remove_if(mappings.begin(), mappings.end(), [&](const auto &m) { return IsPad(m) == pad; }), mappings.end());
++	if (added) mappings.push_back(*added);
++	KeyMap::SetInputMapping(button, KeyMap::MultiInputMapping(), true);
++	for (const auto &mapping : mappings) KeyMap::SetInputMapping(button, mapping, false);
++	KeyMap::g_controllerMapGeneration++;
++	g_Config.Save("panel controls");
++}
++
++static void Run(const std::string &name, int value) {
++	for (const PanelInt &item : panelInts) {
++		if (name != item.name) continue;
++		*item.value = std::clamp(value, item.low, item.high);
++		if (item.notify) System_PostUIMessage(item.message);
++		g_Config.Save("panel");
++	}
++	for (const PanelBool &item : panelBools) {
++		if (name != item.name) continue;
++		*item.value = value != 0;
++		if (item.notify) System_PostUIMessage(UIMessage::GPU_CONFIG_CHANGED);
++		g_Config.Save("panel");
++	}
++	if (name == "bind") g_bindTarget = value;
++	if (name == "clearKey") Bind(value, false, nullptr);
++	if (name == "clearPad") Bind(value, true, nullptr);
++	if (name == "defaultKeys") { KeyMap::RestoreDefault(); g_Config.Save("panel controls"); }
++	if (PSP_IsInited() && !Achievements::HardcoreModeActive() && NetworkAllowSaveState()) {
++		const std::string prefix = SaveState::GetGamePrefix(g_paramSFO);
++		const int slot = std::clamp(value, 0, g_Config.iSaveStateSlotCount - 1);
++		if (name == "save") { g_Config.iCurrentStateSlot = slot; SaveState::SaveSlot(prefix, slot, &AfterState); }
++		if (name == "load" && SaveState::HasSaveInSlot(prefix, slot)) { g_Config.iCurrentStateSlot = slot; SaveState::LoadSlot(prefix, slot, &AfterState); }
++		if (name == "undoLoad") SaveState::UndoLoad(prefix, &AfterState);
++		if (name == "undoSave") SaveState::UndoLastSave(prefix);
++	}
++	Snapshot();
++}
++
++// Called for every key press and axis move. True when the panel took the input for a new binding.
++bool WasmPanelTakeInput(InputDeviceID device, int code, float axis, bool isAxis) {
++	if (!g_bindTarget || (isAxis && std::fabs(axis) < 0.6f)) return false;
++	const int button = g_bindTarget;
++	g_bindTarget = 0;
++	const InputMapping mapping = isAxis ? InputMapping(device, code, axis > 0 ? 1 : -1) : InputMapping(device, code);
++	System_RunOnMainThread([=] {
++		const KeyMap::MultiInputMapping added(mapping);
++		Bind(button, IsPad(added), &added);
++		Snapshot();
++	});
++	return true;
++}
++
++extern "C" EMSCRIPTEN_KEEPALIVE void PPSSPP_PanelCommand(const char *name, int value) {
++	System_RunOnMainThread([command = std::string(name), value] { Run(command, value); });
++}
++
++// Browser thread only: the copy stays valid until the next call.
++extern "C" EMSCRIPTEN_KEEPALIVE const char *PPSSPP_PanelState() {
++	static std::string copy;
++	std::lock_guard<std::mutex> guard(g_panelLock);
++	copy = g_panelState;
++	return copy.c_str();
++}
+diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
+index 6870b59da..823c17a43 100644
+--- a/UI/NativeApp.cpp
++++ b/UI/NativeApp.cpp
+@@ -1302,7 +1302,15 @@ static void ProcessWheelRelease(InputKeyCode keyCode, double now, bool keyPress)
+ 	}
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++bool WasmPanelTakeInput(InputDeviceID device, int code, float axis, bool isAxis);
++#endif
++
+ bool NativeKey(const KeyInput &key) {
++#if defined(__EMSCRIPTEN__)
++	if ((key.flags & KeyInputFlags::DOWN) && key.deviceId != DEVICE_ID_MOUSE && WasmPanelTakeInput(key.deviceId, key.keyCode, 0.0f, false))
++		return true;
++#endif
+ 	double now = time_now_d();
+ 
+ 	// VR actions
+@@ -1375,6 +1383,12 @@ bool NativeKey(const KeyInput &key) {
+ }
+ 
+ void NativeAxis(const AxisInput *axes, size_t count) {
++#if defined(__EMSCRIPTEN__)
++	for (size_t i = 0; i < count; i++) {
++		if (axes[i].deviceId != DEVICE_ID_MOUSE && WasmPanelTakeInput(axes[i].deviceId, axes[i].axisId, axes[i].value, true))
++			return;
++	}
++#endif
+ 	// VR actions
+ 	if ((IsVREnabled() || g_Config.bForceVR) && !UpdateVRAxis(axes, count)) {
+ 		return;
